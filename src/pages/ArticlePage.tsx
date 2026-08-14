@@ -57,8 +57,11 @@ export default function ArticlePage() {
   const stateArticle = location.state?.article as NewsArticle | undefined;
   const [copied, setCopied] = useState(false);
 
-  const [article, setArticle] = useState<NewsArticle | undefined>(stateArticle);
-  const [isLoadingArticle, setIsLoadingArticle] = useState(!stateArticle);
+  const windowArticle = typeof window !== 'undefined' ? (window as any).__INITIAL_ARTICLE__ as NewsArticle | undefined : undefined;
+  const initialArticle = stateArticle || (windowArticle && windowArticle.slug === slug ? windowArticle : undefined);
+
+  const [article, setArticle] = useState<NewsArticle | undefined>(initialArticle);
+  const [isLoadingArticle, setIsLoadingArticle] = useState(!initialArticle);
   const [fullContent, setFullContent] = useState<string | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
   const [hasGenerated, setHasGenerated] = useState(false);
@@ -133,7 +136,7 @@ export default function ArticlePage() {
 
   // Fetch article from DB when accessed via direct link
   useEffect(() => {
-    if (stateArticle) return;
+    if (stateArticle || initialArticle) return;
     if (!slug) return;
 
     const fetchArticle = async () => {

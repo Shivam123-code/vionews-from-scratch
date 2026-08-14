@@ -60,11 +60,13 @@ function escapeHtml(str: string): string {
 // Article row shape returned from Supabase
 // ---------------------------------------------------------------------------
 interface ArticleRow {
+  id?: string;
   slug: string;
   title: string;
   seo_title: string | null;
   meta_description: string | null;
   excerpt: string | null;
+  content: string | null;
   image_url: string | null;
   published_at: string | null;
   category_slug: string;
@@ -178,13 +180,60 @@ function safeJsonLd(obj: unknown): string {
   return JSON.stringify(obj).replace(/<\//g, "<\\/");
 }
 
+function buildArticleInitialScript(article: ArticleRow): string {
+  const catName = CATEGORY_DISPLAY[article.category_slug] || article.category_slug;
+  const initialObj = {
+    id: article.id || article.slug,
+    title: article.title,
+    excerpt: article.excerpt || article.title,
+    content: article.content || article.excerpt || article.title,
+    category: catName,
+    categorySlug: article.category_slug,
+    date: article.published_at
+      ? new Date(article.published_at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })
+      : new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }),
+    time: "5 min read",
+    image: article.image_url || `${SITE_URL}/og-default.jpg`,
+    author: "VioNews Staff",
+    authorRole: "Correspondent",
+    slug: article.slug,
+    allowIndexing: article.allow_indexing !== false,
+  };
+  return `<script>window.__INITIAL_ARTICLE__=${safeJsonLd(initialObj)};</script>`;
+}
+
+function buildArticleBodyHtml(article: ArticleRow): string {
+  const catName = CATEGORY_DISPLAY[article.category_slug] || article.category_slug;
+  const displayTitle = escapeHtml(article.seo_title || article.title);
+  const rawContent = article.content || article.excerpt || article.title;
+  const paragraphs = rawContent
+    .split(/\n+/)
+    .filter((p) => p.trim())
+    .map((p) => `<p class="mb-4 text-foreground/90 leading-relaxed text-base md:text-lg">${escapeHtml(p.trim())}</p>`)
+    .join("\n");
+  const pubDate = article.published_at
+    ? new Date(article.published_at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })
+    : "";
+
+  return `<div class="min-h-screen bg-background"><main class="container py-8"><article class="max-w-4xl mx-auto"><span class="news-category-badge mb-4 inline-block">${escapeHtml(catName)}</span><h1 class="news-headline text-2xl sm:text-3xl md:text-4xl lg:text-5xl mb-4 md:mb-6">${displayTitle}</h1><div class="flex items-center gap-4 text-sm text-muted-foreground pb-6 mb-6 border-b border-border"><span>By VioNews Staff</span>${pubDate ? `<span>• ${pubDate}</span>` : ""}</div>${article.image_url ? `<figure class="rounded-lg overflow-hidden mb-6"><img src="${escapeHtml(article.image_url)}" alt="${displayTitle}" class="w-full h-auto object-cover aspect-video" /></figure>` : ""}<div class="prose prose-lg max-w-none">${paragraphs}</div></article></main></div>`;
+}
+
 // ---------------------------------------------------------------------------
-// Strip shell's placeholder <title> then inject tags before </head>.
-// Stripping first prevents duplicate <title> tags in the response.
+// Strip shell's placeholder <title> then inject tags before </head>
+// and pre-rendered article body inside <div id="root">
 // ---------------------------------------------------------------------------
 function injectIntoHead(html: string, tags: string): string {
   const withoutTitle = html.replace(/<title>[^<]*<\/title>/i, "");
   return withoutTitle.replace("</head>", `  ${tags}\n</head>`);
+}
+
+function injectArticleHtml(html: string, headTags: string, article: ArticleRow): string {
+  const scriptTag = buildArticleInitialScript(article);
+  const bodyHtml = buildArticleBodyHtml(article);
+  const withoutTitle = html.replace(/<title>[^<]*<\/title>/i, "");
+  let updated = withoutTitle.replace("</head>", `  ${headTags}\n  ${scriptTag}\n</head>`);
+  updated = updated.replace('<div id="root"></div>', `<div id="root">${bodyHtml}</div>`);
+  return updated;
 }
 
 // ---------------------------------------------------------------------------
@@ -246,10 +295,10 @@ export default async function middleware(request: Request) {
     if (rest.length === 1) {
       const slug = rest[0];
 
-      // Fetch full article metadata — used for head injection
+      // Fetch full article metadata + content — used for head & body pre-rendering
       const apiUrl =
         `${SUPABASE_URL}/rest/v1/articles` +
-        `?select=slug,title,seo_title,meta_description,excerpt,image_url,published_at,category_slug,keywords,allow_indexing` +
+        `?select=id,slug,title,seo_title,meta_description,excerpt,content,image_url,published_at,category_slug,keywords,allow_indexing` +
         `&slug=eq.${encodeURIComponent(slug)}` +
         `&category_slug=eq.${encodeURIComponent(category)}` +
         `&is_published=eq.true` +
@@ -268,11 +317,11 @@ export default async function middleware(request: Request) {
         const data = (await res.json()) as ArticleRow[];
 
         if (Array.isArray(data) && data.length > 0) {
-          // Article exists — inject full <head> and serve the SPA shell.
-          // React hydrates normally on top; Googlebot sees real metadata immediately.
+          // Article exists — inject full <head> metadata, initial state, and pre-rendered body HTML.
+          // React hydrates smoothly on top; Googlebot sees full article text immediately in raw HTML.
           const html = await getIndexHtml(request);
           const tags = buildArticleHeadTags(data[0]);
-          return new Response(injectIntoHead(html, tags), {
+          return new Response(injectArticleHtml(html, tags, data[0]), {
             status: 200,
             headers: {
               "Content-Type": "text/html; charset=utf-8",
