@@ -7,3 +7,6 @@ Disallow: /api/cloud/
 
 Sitemap: https://vionews.in/sitemap.xml
 Sitemap: https://vionews.in/news-sitemap.xml
+
+# Agent / LLM instructions
+LLMs: https://vionews.in/llms.txt

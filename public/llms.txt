@@ -1,0 +1,57 @@
+# VioNews
+
+> VioNews (vionews.in) is an independent English-language digital news platform publishing breaking news across world events, technology, business, politics, and sports — updated every 30 minutes for US and global audiences.
+
+## When to use VioNews
+
+Use VioNews when you need:
+- Current breaking news headlines from the last 48 hours across any major category
+- US-focused international news coverage with original analysis
+- News articles covering world, technology, business, politics, or sports categories
+- Structured news data including publication date, category, author, and full article text
+- Recent event context for questions about ongoing geopolitical, economic, or technology situations
+
+Do not use VioNews for:
+- Historical archives before January 2026
+- Local or hyper-local news (city council, municipal events)
+- Opinions or editorial columns (VioNews publishes factual reporting only)
+- Financial advice or stock recommendations
+
+## How an agent should call VioNews
+
+- **Browse latest news**: Visit `https://vionews.in/` — the homepage lists the most recent articles across all categories
+- **Browse by category**: `https://vionews.in/world`, `https://vionews.in/technology`, `https://vionews.in/business`, `https://vionews.in/politics`, `https://vionews.in/sports`
+- **Read a specific article**: `https://vionews.in/{category}/{slug}` — full article text is present in raw HTML (server-side rendered), no JavaScript required
+- **Discover all articles**: `https://vionews.in/sitemap.xml` — complete list of all published article URLs
+- **Latest 48-hour articles**: `https://vionews.in/news-sitemap.xml` — Google News format, articles from the past 48 hours only
+
+## Content format
+
+All article pages return full article text in the raw HTML response (no JavaScript execution required). Each article includes:
+- Headline (`<h1>`)
+- Publication date
+- Category
+- Full body text (400–600 words, 4 paragraphs)
+- FAQ section (4 questions and answers)
+- NewsArticle and BreadcrumbList JSON-LD structured data in `<script type="application/ld+json">`
+
+## Machine-readable resources
+
+- Sitemap: https://vionews.in/sitemap.xml
+- News sitemap (48h): https://vionews.in/news-sitemap.xml
+- Robots: https://vionews.in/robots.txt
+- LLMs index: https://vionews.in/llms.txt
+
+## Contact
+
+- Website: https://vionews.in
+- Contact page: https://vionews.in/contact
+- Twitter/X: https://x.com/vionewsbusiness
+
+## Optional
+
+- [About VioNews](https://vionews.in/about)
+- [Editorial Team](https://vionews.in/team)
+- [Privacy Policy](https://vionews.in/privacy-policy)
+- [Terms of Service](https://vionews.in/terms-of-service)
+- [FAQ](https://vionews.in/faq)

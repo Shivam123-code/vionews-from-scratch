@@ -56,16 +56,40 @@
       "@context": "https://schema.org",
       "@type": "NewsMediaOrganization",
       "name": "VioNews",
+      "alternateName": "Vio News",
       "url": "https://vionews.in",
+      "description": "Independent English-language digital news platform covering world news, technology, business, politics and sports — updated every 30 minutes for US readers.",
+      "foundingDate": "2026",
       "logo": {
         "@type": "ImageObject",
         "url": "https://vionews.in/favicon.png"
       },
+      "contactPoint": {
+        "@type": "ContactPoint",
+        "contactType": "editorial",
+        "email": "contact@vionews.in",
+        "availableLanguage": "English"
+      },
+      "address": {
+        "@type": "PostalAddress",
+        "addressCountry": "US"
+      },
       "sameAs": [
         "https://x.com/vionewsbusiness"
-      ]
+      ],
+      "knowsAbout": [
+        "World News",
+        "Technology",
+        "Artificial Intelligence",
+        "Business",
+        "Politics",
+        "Sports"
+      ],
+      "publishingPrinciples": "https://vionews.in/about"
     }
     </script>
+    <!-- Agent/LLM discovery -->
+    <link rel="alternate" type="text/plain" href="/llms.txt" title="LLM agent instructions" />
   </head>
 
   <body>
@@ -73,7 +97,7 @@
     <noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-N2WRTHFD"
     height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
     <!-- End Google Tag Manager (noscript) -->
-    <div id="root"></div>
+    <div id="root"><div class="vn-static-shell"><header><a href="/"><strong>VioNews</strong></a><nav><a href="/world">World</a> <a href="/technology">Technology</a> <a href="/business">Business</a> <a href="/politics">Politics</a> <a href="/sports">Sports</a></nav></header><main><h1>Breaking News &amp; Global Coverage</h1><p>VioNews is an independent digital news platform delivering breaking news across world events, technology, business, politics, and sports — updated every 30 minutes for US and global audiences.</p><p>Our editorial team monitors global news sources to bring accurate, timely coverage with original analysis across five categories: <a href="/world">World News</a>, <a href="/technology">Technology</a>, <a href="/business">Business &amp; Finance</a>, <a href="/politics">Politics</a>, and <a href="/sports">Sports</a>.</p><p>Founded in 2026, VioNews is committed to editorial independence — not affiliated with any television network, political party, or corporate entity. Visit our <a href="/about">About page</a>, <a href="/contact">Contact page</a>, or read our <a href="/privacy-policy">Privacy Policy</a>.</p><p>Machine-readable resources: <a href="/sitemap.xml">Sitemap</a> · <a href="/news-sitemap.xml">News Sitemap</a> · <a href="/robots.txt">Robots.txt</a> · <a href="/llms.txt">LLMs.txt</a></p></main></div></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -1,17 +1,25 @@
 import { next } from "@vercel/edge";
 
 export const config = {
-  // Only intercept the five news category trees.
-  // /api, _next/*, robots.txt, sitemap.xml, news-sitemap.xml all start with
-  // neither a category name nor a slash-category pattern, so they never reach
-  // this middleware. The CATEGORIES guard inside the handler is a second line
-  // of defence for anything that slips through.
+  // Intercept:
+  // 1. The five news category trees (article head+body injection + 410 for deleted articles)
+  // 2. Static trust pages (/about, /contact, /privacy-policy) for pre-rendered HTML
+  // 3. /llms.txt for markdown content negotiation with correct Vary: Accept header
+  // 4. Catch-all (:path*) to return real HTTP 404 for unknown paths instead of
+  //    the vercel.json fallback which silently serves index.html with HTTP 200.
+  //    /api, _next/*, sitemap.xml, robots.txt, ads.txt, favicon.* are static files
+  //    and never match the middleware (Vercel skips middleware for static assets).
   matcher: [
     "/world/:path*",
     "/technology/:path*",
     "/business/:path*",
     "/politics/:path*",
     "/sports/:path*",
+    "/about",
+    "/contact",
+    "/privacy-policy",
+    "/llms.txt",
+    "/:path*",
   ],
 };
 
@@ -21,6 +29,15 @@ const SUPABASE_ANON_KEY =
 
 const CATEGORIES = new Set(["world", "technology", "business", "politics", "sports"]);
 const SITE_URL = "https://vionews.in";
+
+// All valid top-level paths served by the SPA router — used to distinguish
+// real routes from unknown paths that should return HTTP 404.
+const KNOWN_PATHS = new Set([
+  "", "world", "technology", "business", "politics", "sports",
+  "about", "contact", "privacy-policy", "terms-of-service",
+  "disclaimer", "team", "authors", "faq", "search",
+  "admin", "article", "category",
+]);
 
 const CATEGORY_DISPLAY: Record<string, string> = {
   world: "World",
@@ -237,6 +254,153 @@ function injectArticleHtml(html: string, headTags: string, article: ArticleRow):
 }
 
 // ---------------------------------------------------------------------------
+// 404 Not Found — returned for paths that are not valid SPA routes.
+// Agents probing for resources receive an explicit 404 (never a 200 shell)
+// with a short markdown body pointing at the sitemap and llms.txt.
+// ---------------------------------------------------------------------------
+const NOT_FOUND_HTML = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>404 Not Found | VioNews</title>
+  <meta name="robots" content="noindex, nofollow" />
+</head>
+<body>
+  <h1>404 — Page Not Found</h1>
+  <p>The path you requested does not exist on VioNews.</p>
+  <p>Looking for news? Try one of these:</p>
+  <ul>
+    <li><a href="/">Homepage</a></li>
+    <li><a href="/sitemap.xml">Full sitemap (XML)</a></li>
+    <li><a href="/llms.txt">LLMs.txt — agent index</a></li>
+    <li><a href="/world">World news</a></li>
+    <li><a href="/technology">Technology news</a></li>
+    <li><a href="/business">Business news</a></li>
+    <li><a href="/politics">Politics news</a></li>
+    <li><a href="/sports">Sports news</a></li>
+  </ul>
+</body>
+</html>`;
+
+// Markdown equivalent of NOT_FOUND_HTML — served when Accept: text/markdown
+const NOT_FOUND_MD = `# 404 — Page Not Found
+
+The path you requested does not exist on VioNews.
+
+## Where to go
+
+- [Homepage](https://vionews.in/)
+- [Sitemap](https://vionews.in/sitemap.xml)
+- [Agent index / LLMs.txt](https://vionews.in/llms.txt)
+- [World news](https://vionews.in/world)
+- [Technology news](https://vionews.in/technology)
+- [Business news](https://vionews.in/business)
+- [Politics news](https://vionews.in/politics)
+- [Sports news](https://vionews.in/sports)
+`;
+
+// ---------------------------------------------------------------------------
+// Static trust-page HTML — pre-rendered for /about, /contact, /privacy-policy.
+// AI crawlers see real content without JavaScript.
+// ---------------------------------------------------------------------------
+const ABOUT_HTML = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>About VioNews | Independent Digital News</title>
+  <meta name="description" content="VioNews is an independent digital news platform covering world news, technology, business, politics and sports — updated every 30 minutes." />
+  <link rel="canonical" href="https://vionews.in/about" />
+  <meta name="robots" content="index, follow" />
+</head>
+<body>
+  <header><a href="/"><strong>VioNews</strong></a></header>
+  <main>
+    <h1>About VioNews</h1>
+    <p>VioNews (vionews.in) is an independent English-language digital news platform founded in 2026. VioNews covers world news, technology, artificial intelligence, business, finance, politics, and sports, with a primary focus on US and international audiences.</p>
+    <p>VioNews publishes original reporting updated every 30 minutes, 24 hours a day. The platform is a digital-only news website, not affiliated with any television network, political party, or corporate entity.</p>
+    <p>Our mission is to deliver fast, accurate, and unbiased news coverage that keeps readers informed about the stories that matter most. Founded with a commitment to editorial independence, VioNews provides comprehensive coverage across five key verticals: World &amp; International Affairs, Technology &amp; AI, Business &amp; Finance, Politics, and Sports.</p>
+    <p>Our team of dedicated journalists and editors work around the clock to bring you breaking news, in-depth analysis, and expert commentary on the events shaping our world.</p>
+    <h2>Our Values</h2>
+    <ul>
+      <li><strong>Accuracy First:</strong> Every story is fact-checked and verified before publication.</li>
+      <li><strong>Independence:</strong> We maintain editorial independence from commercial and political interests.</li>
+      <li><strong>Speed:</strong> Breaking news delivered as it happens, without sacrificing accuracy.</li>
+      <li><strong>Accessibility:</strong> News should be available to everyone, everywhere.</li>
+    </ul>
+    <p>For inquiries, partnerships, or feedback, please visit our <a href="/contact">Contact page</a>.</p>
+    <p>Machine-readable resources: <a href="/sitemap.xml">Sitemap</a> · <a href="/llms.txt">LLMs.txt</a> · <a href="/robots.txt">Robots.txt</a></p>
+  </main>
+  <footer><p>&copy; 2026 VioNews. All rights reserved. <a href="/privacy-policy">Privacy Policy</a> · <a href="/terms-of-service">Terms of Service</a></p></footer>
+</body>
+</html>`;
+
+const CONTACT_HTML = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Contact VioNews | Get in Touch</title>
+  <meta name="description" content="Contact VioNews for editorial inquiries, partnership opportunities, advertising, or general feedback about our news coverage." />
+  <link rel="canonical" href="https://vionews.in/contact" />
+  <meta name="robots" content="index, follow" />
+</head>
+<body>
+  <header><a href="/"><strong>VioNews</strong></a></header>
+  <main>
+    <h1>Contact VioNews</h1>
+    <p>VioNews welcomes inquiries from readers, journalists, businesses, and partners. Please use the appropriate contact method below based on the nature of your inquiry.</p>
+    <h2>Editorial Inquiries</h2>
+    <p>For corrections, editorial feedback, or story tips, email us at <a href="mailto:contact@vionews.in">contact@vionews.in</a>. We review all editorial correspondence and aim to respond within 2 business days.</p>
+    <h2>Partnership &amp; Advertising</h2>
+    <p>For advertising opportunities, content partnerships, or commercial inquiries, contact our business team at <a href="mailto:contact@vionews.in">contact@vionews.in</a>.</p>
+    <h2>Technical Support</h2>
+    <p>If you encounter a technical issue with the VioNews website, please email <a href="mailto:contact@vionews.in">contact@vionews.in</a> with a description of the problem and the URL you were visiting.</p>
+    <h2>Social Media</h2>
+    <p>Follow VioNews on <a href="https://x.com/vionewsbusiness" rel="noopener">X (Twitter) @vionewsbusiness</a> for breaking news alerts and editorial updates.</p>
+    <p>VioNews is headquartered in the United States and serves a global English-speaking audience.</p>
+  </main>
+  <footer><p>&copy; 2026 VioNews. All rights reserved. <a href="/privacy-policy">Privacy Policy</a> · <a href="/terms-of-service">Terms of Service</a></p></footer>
+</body>
+</html>`;
+
+const PRIVACY_HTML = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Privacy Policy | VioNews</title>
+  <meta name="description" content="VioNews privacy policy: how we collect, use, and protect your data when you visit vionews.in." />
+  <link rel="canonical" href="https://vionews.in/privacy-policy" />
+  <meta name="robots" content="index, follow" />
+</head>
+<body>
+  <header><a href="/"><strong>VioNews</strong></a></header>
+  <main>
+    <h1>Privacy Policy</h1>
+    <p><em>Last updated: January 2026</em></p>
+    <p>VioNews ("we", "us", or "our") operates the website https://vionews.in. This Privacy Policy explains how we collect, use, disclose, and protect your information when you visit our website.</p>
+    <h2>Information We Collect</h2>
+    <p>We collect information you provide directly (such as when you contact us), as well as information collected automatically when you visit our site, including IP address, browser type, pages visited, and time spent on pages. This data is collected via Google Analytics and Google Tag Manager.</p>
+    <h2>How We Use Your Information</h2>
+    <p>We use collected data to operate and improve our website, analyze traffic patterns, display relevant advertising through Google AdSense, and respond to inquiries. We do not sell your personal information to third parties.</p>
+    <h2>Cookies</h2>
+    <p>VioNews uses cookies for analytics (Google Analytics) and advertising (Google AdSense). You can control cookie settings through your browser. Disabling cookies may affect website functionality.</p>
+    <h2>Third-Party Services</h2>
+    <p>Our website uses Google Analytics, Google Tag Manager, Google AdSense, and Vercel for hosting. These services have their own privacy policies. We encourage you to review them.</p>
+    <h2>Data Retention</h2>
+    <p>Analytics data is retained for 26 months per Google Analytics default settings. We do not store personal data beyond what is required for operating our contact systems.</p>
+    <h2>Your Rights</h2>
+    <p>You have the right to access, correct, or delete personal data we hold about you. To exercise these rights, contact us at <a href="mailto:contact@vionews.in">contact@vionews.in</a>.</p>
+    <h2>Contact</h2>
+    <p>For privacy-related questions, email <a href="mailto:contact@vionews.in">contact@vionews.in</a>.</p>
+  </main>
+  <footer><p>&copy; 2026 VioNews. All rights reserved. <a href="/about">About</a> · <a href="/contact">Contact</a> · <a href="/terms-of-service">Terms of Service</a></p></footer>
+</body>
+</html>`;
+
+// ---------------------------------------------------------------------------
 // 410 Gone page — permanent removal signal to Google.
 // Google drops 410s faster than 404s. Cache aggressively at the CDN edge.
 // ---------------------------------------------------------------------------
@@ -260,8 +424,81 @@ const GONE_HTML = `<!doctype html>
 // ---------------------------------------------------------------------------
 export default async function middleware(request: Request) {
   const url = new URL(request.url);
-  const parts = url.pathname.split("/").filter(Boolean);
+  const pathname = url.pathname;
+  const parts = pathname.split("/").filter(Boolean);
+  const accept = request.headers.get("Accept") || "";
+  const wantsMarkdown = accept.includes("text/markdown");
 
+  // ── /llms.txt — serve with correct Vary header for markdown negotiation ───
+  if (pathname === "/llms.txt") {
+    const llmsRes = await fetch(new URL("/llms.txt", request.url));
+    const llmsText = await llmsRes.text();
+    if (wantsMarkdown) {
+      return new Response(llmsText, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/markdown; charset=utf-8",
+          "Vary": "Accept, Accept-Encoding",
+          "Cache-Control": "public, max-age=3600, s-maxage=86400",
+        },
+      });
+    }
+    return new Response(llmsText, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Vary": "Accept, Accept-Encoding",
+        "Cache-Control": "public, max-age=3600, s-maxage=86400",
+      },
+    });
+  }
+
+  // ── Trust anchor pages — pre-rendered static HTML for AI crawlers ─────────
+  if (pathname === "/about") {
+    return new Response(ABOUT_HTML, {
+      status: 200,
+      headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=300, s-maxage=3600" },
+    });
+  }
+  if (pathname === "/contact") {
+    return new Response(CONTACT_HTML, {
+      status: 200,
+      headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=300, s-maxage=3600" },
+    });
+  }
+  if (pathname === "/privacy-policy") {
+    return new Response(PRIVACY_HTML, {
+      status: 200,
+      headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=300, s-maxage=3600" },
+    });
+  }
+
+  // ── Real HTTP 404 for unknown top-level paths ─────────────────────────────
+  // vercel.json serves index.html (HTTP 200) for every path — agents probing
+  // for resources conclude every path exists. We intercept here first.
+  if (parts.length === 1 && !KNOWN_PATHS.has(parts[0])) {
+    if (wantsMarkdown) {
+      return new Response(NOT_FOUND_MD, {
+        status: 404,
+        headers: {
+          "Content-Type": "text/markdown; charset=utf-8",
+          "Vary": "Accept, Accept-Encoding",
+          "X-Robots-Tag": "noindex, nofollow",
+        },
+      });
+    }
+    return new Response(NOT_FOUND_HTML, {
+      status: 404,
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Robots-Tag": "noindex, nofollow",
+        "Vary": "Accept, Accept-Encoding",
+      },
+    });
+  }
+
+  // ── Category / article handling ───────────────────────────────────────────
   if (parts.length === 0) return next();
 
   const [category, ...rest] = parts;
