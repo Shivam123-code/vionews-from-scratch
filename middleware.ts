@@ -1,26 +1,14 @@
 import { next } from "@vercel/edge";
 
 export const config = {
-  // Intercept:
-  // 1. The five news category trees (article head+body injection + 410 for deleted articles)
-  // 2. Static trust pages (/about, /contact, /privacy-policy) for pre-rendered HTML
-  // 3. /llms.txt for markdown content negotiation with correct Vary: Accept header
-  // 4. Catch-all (:path*) to return real HTTP 404 for unknown paths instead of
-  //    the vercel.json fallback which silently serves index.html with HTTP 200.
-  //    /api, _next/*, sitemap.xml, robots.txt, ads.txt, favicon.* are static files
-  //    and never match the middleware (Vercel skips middleware for static assets).
-  matcher: [
-    "/world/:path*",
-    "/technology/:path*",
-    "/business/:path*",
-    "/politics/:path*",
-    "/sports/:path*",
-    "/about",
-    "/contact",
-    "/privacy-policy",
-    "/llms.txt",
-    "/:path*",
-  ],
+  // Intercept routes to:
+  // 1. Serve /llms.txt with Accept: text/markdown negotiation & Vary: Accept
+  // 2. Pre-render trust anchor pages (/about, /contact, /privacy-policy)
+  // 3. Return real HTTP 404 for unknown extensionless SPA paths
+  // 4. Inject SEO metadata, body HTML, or 410 Gone for the five news categories
+  // Static files (/ads.txt, /robots.txt, /sitemap.xml, /favicon.png, /assets/*)
+  // and /api/* pass straight through via next() inside the handler.
+  matcher: ["/:path*"],
 };
 
 const SUPABASE_URL = "https://astgtlzsojrtxmubezpt.supabase.co";
@@ -57,6 +45,9 @@ let cachedShell: string | null = null;
 async function getIndexHtml(request: Request): Promise<string> {
   if (cachedShell) return cachedShell;
   const res = await fetch(new URL("/index.html", request.url));
+  if (!res.ok) {
+    throw new Error(`Failed to fetch index.html: ${res.status}`);
+  }
   cachedShell = await res.text();
   return cachedShell;
 }
@@ -249,7 +240,14 @@ function injectArticleHtml(html: string, headTags: string, article: ArticleRow):
   const bodyHtml = buildArticleBodyHtml(article);
   const withoutTitle = html.replace(/<title>[^<]*<\/title>/i, "");
   let updated = withoutTitle.replace("</head>", `  ${headTags}\n  ${scriptTag}\n</head>`);
-  updated = updated.replace('<div id="root"></div>', `<div id="root">${bodyHtml}</div>`);
+  // Match either an empty <div id="root"></div> or the static homepage shell
+  // that precedes the Vite entry <script> tag.
+  const rootWithShellPattern = /<div id="root">[\s\S]*?<\/div>(?=\s*<script\b)/i;
+  if (rootWithShellPattern.test(updated)) {
+    updated = updated.replace(rootWithShellPattern, `<div id="root">${bodyHtml}</div>`);
+  } else {
+    updated = updated.replace('<div id="root"></div>', `<div id="root">${bodyHtml}</div>`);
+  }
   return updated;
 }
 
@@ -400,6 +398,12 @@ const PRIVACY_HTML = `<!doctype html>
 </body>
 </html>`;
 
+const TRUST_PAGE_HTML: Record<string, string> = {
+  "/about": ABOUT_HTML,
+  "/contact": CONTACT_HTML,
+  "/privacy-policy": PRIVACY_HTML,
+};
+
 // ---------------------------------------------------------------------------
 // 410 Gone page — permanent removal signal to Google.
 // Google drops 410s faster than 404s. Cache aggressively at the CDN edge.
@@ -420,82 +424,80 @@ const GONE_HTML = `<!doctype html>
 </html>`;
 
 // ---------------------------------------------------------------------------
+// Helpers for static passthrough & 404 responses
+// ---------------------------------------------------------------------------
+function isStaticOrApiPath(pathname: string, parts: string[]): boolean {
+  if (
+    pathname === "/api" ||
+    pathname.startsWith("/api/") ||
+    pathname.startsWith("/_vercel/") ||
+    pathname.startsWith("/_next/") ||
+    pathname.startsWith("/assets/")
+  ) {
+    return true;
+  }
+  // Files with extensions (/ads.txt, /robots.txt, /sitemap.xml, /favicon.png, etc.)
+  // must pass through to Vercel static hosting or vercel.json rewrites.
+  return parts.some((segment) => segment.includes("."));
+}
+
+function notFoundResponse(wantsMarkdown: boolean): Response {
+  return new Response(wantsMarkdown ? NOT_FOUND_MD : NOT_FOUND_HTML, {
+    status: 404,
+    headers: {
+      "Content-Type": wantsMarkdown ? "text/markdown; charset=utf-8" : "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Robots-Tag": "noindex, nofollow",
+      "Vary": "Accept, Accept-Encoding",
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Middleware entry point
 // ---------------------------------------------------------------------------
 export default async function middleware(request: Request) {
   const url = new URL(request.url);
   const pathname = url.pathname;
+  const normalizedPath = pathname !== "/" && pathname.endsWith("/") ? pathname.slice(0, -1) : pathname;
   const parts = pathname.split("/").filter(Boolean);
   const accept = request.headers.get("Accept") || "";
   const wantsMarkdown = accept.includes("text/markdown");
 
   // ── /llms.txt — serve with correct Vary header for markdown negotiation ───
-  if (pathname === "/llms.txt") {
+  if (normalizedPath === "/llms.txt") {
     const llmsRes = await fetch(new URL("/llms.txt", request.url));
+    if (!llmsRes.ok) return next();
     const llmsText = await llmsRes.text();
-    if (wantsMarkdown) {
-      return new Response(llmsText, {
-        status: 200,
-        headers: {
-          "Content-Type": "text/markdown; charset=utf-8",
-          "Vary": "Accept, Accept-Encoding",
-          "Cache-Control": "public, max-age=3600, s-maxage=86400",
-        },
-      });
-    }
     return new Response(llmsText, {
       status: 200,
       headers: {
-        "Content-Type": "text/plain; charset=utf-8",
+        "Content-Type": wantsMarkdown ? "text/markdown; charset=utf-8" : "text/plain; charset=utf-8",
         "Vary": "Accept, Accept-Encoding",
         "Cache-Control": "public, max-age=3600, s-maxage=86400",
       },
     });
   }
 
+  // ── Static files (/ads.txt, /robots.txt, /sitemap.xml, images) & APIs pass through ──
+  if (isStaticOrApiPath(pathname, parts)) {
+    return next();
+  }
+
   // ── Trust anchor pages — pre-rendered static HTML for AI crawlers ─────────
-  if (pathname === "/about") {
-    return new Response(ABOUT_HTML, {
-      status: 200,
-      headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=300, s-maxage=3600" },
-    });
-  }
-  if (pathname === "/contact") {
-    return new Response(CONTACT_HTML, {
-      status: 200,
-      headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=300, s-maxage=3600" },
-    });
-  }
-  if (pathname === "/privacy-policy") {
-    return new Response(PRIVACY_HTML, {
+  const trustHtml = TRUST_PAGE_HTML[normalizedPath];
+  if (trustHtml) {
+    return new Response(trustHtml, {
       status: 200,
       headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=300, s-maxage=3600" },
     });
   }
 
-  // ── Real HTTP 404 for unknown top-level paths ─────────────────────────────
-  // vercel.json serves index.html (HTTP 200) for every path — agents probing
-  // for resources conclude every path exists. We intercept here first.
-  if (parts.length === 1 && !KNOWN_PATHS.has(parts[0])) {
-    if (wantsMarkdown) {
-      return new Response(NOT_FOUND_MD, {
-        status: 404,
-        headers: {
-          "Content-Type": "text/markdown; charset=utf-8",
-          "Vary": "Accept, Accept-Encoding",
-          "X-Robots-Tag": "noindex, nofollow",
-        },
-      });
-    }
-    return new Response(NOT_FOUND_HTML, {
-      status: 404,
-      headers: {
-        "Content-Type": "text/html; charset=utf-8",
-        "Cache-Control": "no-store",
-        "X-Robots-Tag": "noindex, nofollow",
-        "Vary": "Accept, Accept-Encoding",
-      },
-    });
+  // ── Real HTTP 404 for unknown paths ───────────────────────────────────────
+  // vercel.json serves index.html (HTTP 200) for every extensionless path —
+  // agents probing for resources conclude every path exists. Intercept here first.
+  if (parts.length > 0 && !KNOWN_PATHS.has(parts[0])) {
+    return notFoundResponse(wantsMarkdown);
   }
 
   // ── Category / article handling ───────────────────────────────────────────
@@ -504,9 +506,9 @@ export default async function middleware(request: Request) {
   const [category, ...rest] = parts;
   if (!CATEGORIES.has(category)) return next();
 
-  // Skip asset requests (e.g. /world/favicon.ico). Only meaningful when there
-  // IS a sub-path; category-only routes like /world have rest=[] and are fine.
-  if (rest.length > 0 && rest[rest.length - 1].includes(".")) return next();
+  if (rest.length > 1) {
+    return notFoundResponse(wantsMarkdown);
+  }
 
   try {
     // ── Category page (/world, /sports, etc.) ──────────────────────────────
@@ -547,7 +549,9 @@ export default async function middleware(request: Request) {
           Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
           Accept: "application/json",
         },
-        signal: AbortSignal.timeout(2000),
+        ...(typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+          ? { signal: AbortSignal.timeout(2000) }
+          : {}),
       });
 
       if (res.ok) {
@@ -584,7 +588,7 @@ export default async function middleware(request: Request) {
       }
     }
 
-    // More than one path segment or Supabase fetch failed — fall through to SPA
+    // Supabase fetch failed — fall through to SPA
     return next();
   } catch {
     // On any error fall through to SPA — never break the live site
