@@ -1,0 +1,1 @@
+Settings access is limited to authenticated administrators and internal service processes so configuration data is not publicly exposed.
