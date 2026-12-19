@@ -15,6 +15,13 @@
       "when": 1797675504078,
       "tag": "0001_restrict_article_access",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797675637213,
+      "tag": "0002_cleanup_replicated_low_value_articles",
+      "breakpoints": true
     }
   ]
 }
