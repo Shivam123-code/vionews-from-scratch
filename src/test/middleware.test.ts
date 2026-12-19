@@ -214,6 +214,10 @@ describe("Vercel Edge middleware", () => {
     const html = await res.text();
     expect(html).toContain("<title>Test Headline SEO | VioNews</title>");
     expect(html).toContain("window.__INITIAL_ARTICLE__=");
+    expect(html).toContain("https://vionews.in/og-default.png");
+    expect(html).toContain("https://vionews.in/favicon.png");
+    expect(html).not.toContain("og-default.jpg");
+    expect(html).not.toContain("logo.png");
     expect(html).toContain("Paragraph one.");
     expect(html).toContain("coverage from Reuters");
     expect(html).toContain("adsbygoogle.js");

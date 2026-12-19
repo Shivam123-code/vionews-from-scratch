@@ -177,7 +177,7 @@ function buildArticleHeadTags(article: ArticleRow): string {
   );
   const image = article.image_url
     ? escapeHtml(article.image_url)
-    : `${SITE_URL}/og-default.jpg`;
+    : `${SITE_URL}/og-default.png`;
   const pubDate = article.published_at
     ? new Date(article.published_at).toISOString()
     : new Date().toISOString();
@@ -193,7 +193,7 @@ function buildArticleHeadTags(article: ArticleRow): string {
     "@type": "NewsArticle",
     headline: article.title,
     description: article.meta_description || article.excerpt || article.title,
-    image: [article.image_url || `${SITE_URL}/og-default.jpg`],
+    image: [article.image_url || `${SITE_URL}/og-default.png`],
     datePublished: pubDate,
     dateModified: pubDate,
     author: {
@@ -205,7 +205,7 @@ function buildArticleHeadTags(article: ArticleRow): string {
       "@type": "Organization",
       name: "VioNews",
       url: SITE_URL,
-      logo: { "@type": "ImageObject", url: `${SITE_URL}/logo.png` },
+      logo: { "@type": "ImageObject", url: `${SITE_URL}/favicon.png` },
     },
     mainEntityOfPage: { "@type": "WebPage", "@id": canonical },
     url: canonical,
@@ -282,7 +282,7 @@ function buildArticleInitialScript(article: ArticleRow): string {
       ? new Date(article.published_at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })
       : new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }),
     time: "5 min read",
-    image: article.image_url || `${SITE_URL}/og-default.jpg`,
+    image: article.image_url || `${SITE_URL}/og-default.png`,
     author: "VioNews Staff",
     authorRole: "Correspondent",
     slug: article.slug,
