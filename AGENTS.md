@@ -1,1 +1,2 @@
 Settings access is limited to authenticated administrators and internal service processes so configuration data is not publicly exposed.
+Article access is role-scoped: public readers see published articles, administrators manage articles, and service-role access remains internal to protect drafts.
