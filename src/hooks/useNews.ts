@@ -164,6 +164,7 @@ async function fetchViaDirectDB(category?: string, query?: string): Promise<News
   let dbQuery = supabase
     .from('articles')
     .select('*')
+    .eq('is_published', true)
     .order('published_at', { ascending: false })
     .limit(20);
 

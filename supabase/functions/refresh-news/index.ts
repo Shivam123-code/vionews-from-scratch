@@ -36,35 +36,72 @@ const CATEGORY_DISPLAY: Record<string, string> = {
   sports: 'Sports',
 };
 
-// Groq free API — fast inference, no credits needed
-const AI_URL = 'https://api.groq.com/openai/v1/chat/completions';
+const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
+const LOVABLE_AI_URL = 'https://ai.gateway.lovable.dev/v1/chat/completions';
 
-const SYSTEM_PROMPT = `You are a senior news journalist at VioNews, a professional digital news platform for US readers. You write original, factual, engaging news articles.
+// Non-news blogs, forums, and paywall-truncated sources that trigger AdSense
+// "replicated content" or "low-value content" policy violations.
+const BLOCKED_SOURCE_NAMES = [
+  'dev community',
+  'dev.to',
+  'medium',
+  'substack',
+  'reddit',
+  'slashdot',
+  'thedailywtf',
+  'youtube',
+  'github',
+];
+
+const BLOCKED_SOURCE_DOMAINS = [
+  'dev.to',
+  'medium.com',
+  'substack.com',
+  'reddit.com',
+  'wordpress.com',
+  'blogspot.com',
+  'github.com',
+  'youtube.com',
+];
+
+const PERSONAL_BLOG_TITLE_PATTERNS = [
+  /\bhow i\b/i,
+  /\bwhy i\b/i,
+  /\bwhat i learned\b/i,
+  /\bgave me\b/i,
+  /\bmy app\b/i,
+  /\byour app\b/i,
+  /\bi built\b/i,
+];
+
+const SYSTEM_PROMPT = `You are a senior news journalist at VioNews, a professional digital news platform for US readers. You write original, factual, engaging news reporting.
 
 STRICT RULES:
-- Write 100% original content. NEVER copy sentences from any source material.
-- Use the provided headline and summary ONLY as a reference for the topic.
-- Write for a US English-speaking audience.
-- Use journalistic tone: neutral, factual, professional.
-- NEVER use these phrases: "As an AI", "According to our system", "In conclusion", "In summary", "It remains to be seen", "Only time will tell"
-- Every article must read like it was written by a human journalist.
-- Vary your opening sentence structure — do NOT start every article the same way.
-- Write in third person. Do not address the reader directly.`;
+- Write 100% original journalism. NEVER copy phrases or sentences from any source summary.
+- Use the provided topic and summary ONLY as factual background leads — synthesize in completely fresh wording.
+- Write in third person for a US English-speaking audience. NEVER use first-person ("I", "me", "my", "we") unless inside a verified quotation.
+- Use journalistic tone: neutral, factual, analytical.
+- NEVER use filler phrases: "As an AI", "According to our system", "In conclusion", "In summary", "It remains to be seen", "Only time will tell".
+- Vary your opening sentence structure — do NOT restate the headline and do NOT start with the subject's name.
+- Do not fabricate quotes, statistics, or eyewitness claims.`;
 
-function buildArticlePrompt(title: string, description: string, category: string): string {
-  return `Write an original news article based on this topic reference:
+function buildArticlePrompt(title: string, description: string, category: string, sourceName: string): string {
+  return `Write an original news analysis article based on this developing topic:
 
 TOPIC: ${title}
-SUMMARY: ${description}
+BACKGROUND SUMMARY: ${description}
 CATEGORY: ${category}
+REPORTING SOURCE: ${sourceName}
 
-Write exactly 4 paragraphs (400-500 words total):
-Paragraph 1: Key facts — what happened, who is involved, when, and where.
-Paragraph 2: Background and context — why this is happening, relevant history.
-Paragraph 3: Why this matters specifically to US readers — economic impact, policy implications, or cultural relevance to Americans.
-Paragraph 4: Expert outlook — what analysts or officials expect to happen next, potential consequences.
+Write 5-6 plain-text paragraphs totaling 500-650 words:
+Paragraph 1: Original lead — do NOT restate the headline and do NOT copy the background summary wording. Cover what happened, who is involved, when, and where.
+Paragraph 2: Broader context and background — relevant history, precedent, or industry/policy factors.
+Paragraph 3: Why this matters to US and global readers — economic, policy, consumer, or technological impact.
+Paragraph 4: Begin with "What this means:" and provide original VioNews editorial analysis of the practical implications, clearly attributing the initial reporting to ${sourceName}.
+Paragraph 5: Forward outlook — what analysts, regulators, or stakeholders are watching next.
+Paragraph 6: Begin with "VioNews Perspective:" and close with an independent editorial synthesis of the broader trend.
 
-Separate paragraphs with double newlines. Do NOT include any headings, bullet points, or markdown formatting. Just plain text paragraphs.`;
+Separate paragraphs with double newlines. Do NOT include markdown headings, bullet points, or HTML tags.`;
 }
 
 function buildSeoPrompt(title: string, description: string, category: string): string {
@@ -76,10 +113,10 @@ SOURCE CATEGORY (may be wrong): ${category}
 
 Requirements:
 - seo_title: 60-90 characters, keyword-rich, compelling for search results. Do NOT truncate mid-word.
-- meta_description: Exactly 150-155 characters, includes primary keyword, compelling click-through
-- slug: Lowercase, hyphenated, clean URL slug. Example format: openai-releases-gpt5-march-2025. NO numbers or special characters at the end. NO trailing hyphens.
-- keywords: Array of exactly 5-7 relevant keywords/phrases for this article
-- category: Assign the most accurate category from: world, technology, business, politics, sports. Base it on article content, not source category. Government/law enforcement/elections → politics. International/war/diplomacy → world. Companies/markets/economy → business. Gadgets/software/AI/science → technology. Games/matches/athletes → sports.`;
+- meta_description: Exactly 150-155 characters, includes primary keyword, compelling click-through.
+- slug: Lowercase, hyphenated, clean URL slug. Example format: openai-releases-gpt5-update. NO trailing numbers or hyphens.
+- keywords: Array of exactly 5-7 relevant keywords/phrases for this article.
+- category: Assign the most accurate category from: world, technology, business, politics, sports. Base it on article content, not source category.`;
 }
 
 function buildFaqPrompt(title: string, content: string, category: string): string {
@@ -106,6 +143,50 @@ function titlesSimilar(title1: string, title2: string): boolean {
   return similarity > 0.6;
 }
 
+function isBlockedSource(sourceName: string, sourceUrl: string, title: string, description: string): boolean {
+  const srcLower = (sourceName || '').toLowerCase();
+  const urlLower = (sourceUrl || '').toLowerCase();
+  const combined = `${title} ${description}`.toLowerCase();
+
+  if (BLOCKED_SOURCE_NAMES.some(b => srcLower.includes(b))) return true;
+  if (BLOCKED_SOURCE_DOMAINS.some(d => urlLower.includes(d))) return true;
+  if (PERSONAL_BLOG_TITLE_PATTERNS.some(re => re.test(title))) return true;
+  if (combined.includes('only available in paid plan') || combined.includes('available in paid plan')) return true;
+  return false;
+}
+
+function isTooSimilarToSource(generated: string, sourceText: string): boolean {
+  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  const gNorm = norm(generated);
+  const sNorm = norm(sourceText);
+  if (!gNorm || !sNorm) return true;
+
+  // Check prefix match (the #1 signature of raw fallback dumps)
+  const prefixLen = Math.min(80, sNorm.length);
+  if (prefixLen >= 40 && gNorm.startsWith(sNorm.slice(0, prefixLen))) return true;
+
+  // Check 5-word shingle overlap against source summary
+  const gWords = gNorm.split(' ');
+  const sWords = sNorm.split(' ');
+  if (sWords.length < 10 || gWords.length < 10) return false;
+
+  const sourceShingles = new Set<string>();
+  for (let i = 0; i <= sWords.length - 5; i++) {
+    sourceShingles.add(sWords.slice(i, i + 5).join(' '));
+  }
+  let shared = 0;
+  for (let i = 0; i <= gWords.length - 5; i++) {
+    if (sourceShingles.has(gWords.slice(i, i + 5).join(' '))) shared++;
+  }
+  const overlapRatio = shared / Math.max(1, sourceShingles.size);
+  return overlapRatio > 0.25;
+}
+
+function buildOriginalExcerpt(generatedContent: string): string {
+  const firstPara = generatedContent.split(/\n+/).map(p => p.trim()).find(Boolean) || generatedContent;
+  return firstPara.length > 260 ? `${firstPara.slice(0, 257).trimEnd()}...` : firstPara;
+}
+
 function cleanSlug(raw: string): string {
   let slug = raw
     .toLowerCase()
@@ -126,156 +207,77 @@ function makeUniqueSlug(baseSlug: string, existingSlugs: Set<string>): string {
     const candidate = `${baseSlug}-${suffix}`;
     if (!existingSlugs.has(candidate)) return candidate;
   }
-  const fallback = `${baseSlug}-${Date.now().toString(36).slice(-4)}`;
-  return fallback;
+  return `${baseSlug}-${Date.now().toString(36).slice(-4)}`;
 }
 
-/**
- * Keyword-based re-categorizer.
- * newsdata.io's own category labels are often wrong (politics filed as business, etc.).
- * We score each supported category by keyword hits in the title + description,
- * then override the API category if we find a stronger signal.
- * Multi-word keywords score 2 points; single words score 1 point.
- * We only override when the winning score is >= 2 to avoid false positives.
- */
 const CATEGORY_KEYWORDS: Record<string, string[]> = {
   politics: [
-    // US government & institutions
     'white house', 'oval office', 'executive order', 'state department',
     'attorney general', 'supreme court', 'congress', 'senate', 'house of representatives',
     'department of justice', 'pentagon', 'cia', 'fbi', 'nsa',
-    // Political figures & parties
     'trump', 'biden', 'harris', 'democrat', 'republican', 'gop',
     'maga', 'administration', 'cabinet', 'governor', 'mayor', 'senator',
-    // Political actions
     'election', 'vote', 'ballot', 'campaign', 'poll', 'primary', 'midterm',
     'legislation', 'bill passed', 'filibuster', 'impeach', 'veto', 'pardon',
     'sanction', 'rally', 'debate', 'inauguration',
-    // International politics / diplomacy
     'zelensky', 'putin', 'netanyahu', 'xi jinping', 'nato', 'un security council',
     'diplomatic', 'ambassador', 'treaty', 'ceasefire', 'foreign policy',
     'immigration policy', 'border policy', 'tariff', 'trade deal',
-    // Law enforcement & justice (national-level)
     'indicted', 'charged', 'prosecution', 'federal charges',
   ],
-  sports: [
-    // Leagues & governing bodies
-    'nfl', 'nba', 'mlb', 'nhl', 'mls', 'fifa', 'uefa', 'ncaa',
-    'super bowl', 'world cup', 'stanley cup', 'nba finals', 'world series',
-    // Events
-    'olympics', 'championship', 'playoff', 'tournament', 'draft',
-    'season opener', 'trade deadline', 'free agency', 'transfer window',
-    // Actions & roles
-    'coach', 'athlete', 'player', 'roster', 'starting lineup',
-    'home run', 'touchdown', 'slam dunk', 'hat trick', 'shutout',
-    // Sports
-    'basketball', 'football', 'baseball', 'soccer', 'tennis', 'golf',
-    'boxing', 'ufc', 'mma', 'formula 1', 'nascar', 'swimming', 'track',
-    // Venues & teams (common US teams)
-    'stadium', 'arena', 'bears', 'bulls', 'lakers', 'patriots', 'cowboys',
-    'yankees', 'dodgers', 'warriors', 'chiefs', 'eagles',
-  ],
-  technology: [
-    // AI / ML
-    'artificial intelligence', 'machine learning', 'large language model',
-    'chatgpt', 'openai', 'gemini', 'claude', 'llm', 'generative ai',
-    // Big tech companies
-    'apple', 'google', 'microsoft', 'amazon', 'meta', 'nvidia', 'tesla',
-    'spacex', 'intel', 'qualcomm', 'amd', 'arm holdings',
-    // Products
-    'iphone', 'android', 'chatbot', 'software update', 'operating system',
-    'app store', 'ide', 'developer tool', 'api', 'open source',
-    // Topics
-    'startup', 'silicon valley', 'cybersecurity', 'data breach', 'ransomware',
-    'hack', 'robot', 'automation', 'cloud computing', 'semiconductor',
-    'microchip', 'quantum computing', 'blockchain', 'cryptocurrency',
-    'satellite', 'rocket launch', 'tech layoffs', 'venture capital',
-  ],
   world: [
-    // Conflict & military
-    'war', 'conflict', 'military', 'troops', 'airstrike', 'missile strike',
-    'drone attack', 'bombing', 'invasion', 'occupation', 'rebel', 'militia',
-    // Crisis & disasters
-    'earthquake', 'tsunami', 'flood', 'wildfire', 'hurricane', 'typhoon',
-    'refugee', 'humanitarian crisis', 'famine', 'epidemic', 'pandemic',
-    // Regions & geopolitics (non-US)
-    'ukraine', 'russia', 'israel', 'gaza', 'west bank', 'china', 'taiwan',
-    'iran', 'north korea', 'middle east', 'sub-saharan africa', 'south asia',
-    'european union', 'eu parliament', 'g7', 'g20', 'un general assembly',
-    // Generic global signals
-    'international', 'global summit', 'world leaders', 'foreign',
+    'united nations', 'european union', 'middle east', 'ukraine', 'russia', 'gaza', 'israel',
+    'china', 'india', 'iran', 'north korea', 'africa', 'asia', 'europe',
+    'earthquake', 'tsunami', 'cyclone', 'humanitarian', 'refugee', 'summit',
+    'foreign minister', 'prime minister', 'parliament', 'geopolitical',
   ],
   business: [
-    // Markets & macro
-    'stock market', 'wall street', 'federal reserve', 'interest rate',
-    'inflation', 'recession', 'gdp', 'cpi', 'consumer price', 'jobs report',
-    'unemployment', 'nasdaq', 'dow jones', 'sp 500', 's&p 500',
-    // Corporate actions
-    'merger', 'acquisition', 'ipo', 'earnings report', 'revenue', 'profit',
-    'loss', 'ceo', 'layoffs', 'bankruptcy', 'restructuring', 'buyback',
-    // Finance & trade
-    'investment', 'hedge fund', 'private equity', 'venture capital', 'bonds',
-    'trade war', 'export', 'import', 'supply chain', 'retail sales',
+    'stock market', 'wall street', 'nasdaq', 'dow jones', 's&p 500', 'federal reserve',
+    'interest rate', 'inflation', 'gdp', 'recession', 'earnings', 'quarterly revenue',
+    'ipo', 'merger', 'acquisition', 'bankruptcy', 'layoffs', 'supply chain',
+    'oil price', 'crude oil', 'cryptocurrency', 'bitcoin', 'sec filing', 'antitrust',
+  ],
+  technology: [
+    'artificial intelligence', 'openai', 'anthropic', 'gemini', 'chatgpt', 'llm',
+    'semiconductor', 'nvidia', 'apple', 'microsoft', 'google', 'meta', 'amazon',
+    'cybersecurity', 'data breach', 'ransomware', 'cloud computing', 'quantum',
+    'robotics', 'autonomous vehicle', 'space launch', 'nasa', 'spacex', 'software',
+  ],
+  sports: [
+    'nfl', 'nba', 'mlb', 'nhl', 'fifa', 'world cup', 'olympics', 'premier league',
+    'champions league', 'formula 1', 'grand prix', 'tennis', 'wimbledon', 'us open',
+    'cricket', 'super bowl', 'playoffs', 'championship', 'tournament', 'coach',
+    'quarterback', 'touchdown', 'goal scored', 'transfer window',
   ],
 };
 
-const VALID_CATEGORIES = new Set(['world', 'business', 'technology', 'politics', 'sports']);
+const VALID_CATEGORIES = new Set(CATEGORIES);
 
-function recategorize(title: string, description: string, apiCategory: string): string {
-  if (!VALID_CATEGORIES.has(apiCategory)) return 'world';
-
+function recategorize(title: string, description: string, fallbackCategory: string): string {
   const text = `${title} ${description}`.toLowerCase();
-  const scores: Record<string, number> = {};
+  let bestCat = fallbackCategory;
+  let bestScore = 0;
 
   for (const [cat, keywords] of Object.entries(CATEGORY_KEYWORDS)) {
-    scores[cat] = 0;
+    let score = 0;
     for (const kw of keywords) {
       if (text.includes(kw)) {
-        // Multi-word phrases are more specific → weight 2x
-        scores[cat] += kw.includes(' ') ? 2 : 1;
+        score += kw.includes(' ') ? 2 : 1;
       }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestCat = cat;
     }
   }
 
-  // Sort by score descending
-  const ranked = Object.entries(scores).sort((a, b) => b[1] - a[1]);
-  const [bestCat, bestScore] = ranked[0];
-
-  // Only override when we have a meaningful signal and it differs from API label
-  if (bestScore >= 2 && bestCat !== apiCategory) {
-    console.log(`Recategorized "${title.substring(0, 50)}" : ${apiCategory} → ${bestCat} (score=${bestScore})`);
-    return bestCat;
-  }
-
-  return apiCategory;
+  return bestScore >= 2 ? bestCat : fallbackCategory;
 }
 
 const LOCAL_NEWS_KEYWORDS = [
-  // Generic local/municipal
-  'city council', 'local council', 'parish', 'borough', 'ward',
-  'municipal', 'county budget', 'road repairs', 'bin collection',
-  'planning permission', 'town hall', 'zoning board', 'pothole',
-  'local election', 'school board meeting',
-  // Indian politics/legal
-  'tehsildar', 'ex-tehsildar', 'dalal', 'jaishankar', 'bjp', 'aap',
-  'congress party', 'modi', 'rupee', 'crore', 'lakh',
-  'hc suspends', 'high court india', 'all-party meeting india',
-  // Indian state politics
-  'dmk', 'aiadmk', 'palaniswami', 'tamil nadu politics',
-  'odisha', 'bandh', 'malkangiri', 'ashok leyland',
-  'excise duty india', 'tamil nadu cm',
-  // Nigerian/African local politics
-  'apc', 'tinubu', 'north-west nigeria', 'kaduna',
-  'nigerian politics', 'uba sani',
-  // Local court/legal cases
-  'bribery case', 'sentence suspended', 'ex-councillor', 'magistrate court',
-  // Hyper-local US crime
-  'cold case', 'sentencing delayed', 'local murder',
-  'county court', 'district court ruling',
-  // Product advertisements/sales
-  '% off', 'spring sale', 'amazon sale', 'deal alert',
-  'discount', 'price drop', 'buy now', 'limited time',
-  'on sale', 'coupon',
+  'county fair', 'school board', 'city council', 'municipal', 'zoning board',
+  'sheriff blotter', 'obituary', 'obituaries', 'high school football',
+  'high school basketball', 'local weather', 'traffic alert', 'boil water',
 ];
 
 function isHyperLocalNews(title: string, description: string): boolean {
@@ -287,28 +289,47 @@ function wordCount(text: string): number {
   return text.trim().split(/\s+/).filter(w => w.length > 0).length;
 }
 
-async function callOpenRouter(apiKey: string, messages: { role: string; content: string }[], maxTokens: number, temperature: number): Promise<string> {
-  const response = await fetch(AI_URL, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model: 'llama-3.3-70b-versatile',
-      messages,
-      max_tokens: maxTokens,
-      temperature,
-    }),
-  });
+async function callAiCompletion(
+  groqKey: string | undefined,
+  lovableKey: string | undefined,
+  messages: { role: string; content: string }[],
+  maxTokens: number,
+  temperature: number
+): Promise<string> {
+  const providers: { url: string; key: string; model: string }[] = [];
+  if (groqKey) providers.push({ url: GROQ_URL, key: groqKey, model: 'llama-3.3-70b-versatile' });
+  if (lovableKey) providers.push({ url: LOVABLE_AI_URL, key: lovableKey, model: 'google/gemini-3-flash-preview' });
 
-  if (!response.ok) {
-    const errText = await response.text();
-    throw new Error(`AI gateway error (${response.status}): ${errText.substring(0, 100)}`);
+  let lastErr: Error | null = null;
+  for (const p of providers) {
+    try {
+      const response = await fetch(p.url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${p.key}`,
+        },
+        body: JSON.stringify({
+          model: p.model,
+          messages,
+          max_tokens: maxTokens,
+          temperature,
+        }),
+      });
+
+      if (response.ok) {
+        const data = await response.json();
+        const content = data.choices?.[0]?.message?.content?.trim();
+        if (content) return content;
+      } else {
+        const errText = await response.text();
+        lastErr = new Error(`AI gateway (${p.model}) returned ${response.status}: ${errText.substring(0, 100)}`);
+      }
+    } catch (err) {
+      lastErr = err instanceof Error ? err : new Error(String(err));
+    }
   }
-
-  const data = await response.json();
-  return data.choices?.[0]?.message?.content || '';
+  throw lastErr || new Error('No AI provider configured');
 }
 
 Deno.serve(async (req) => {
@@ -320,12 +341,23 @@ Deno.serve(async (req) => {
     const apiKey = Deno.env.get('NEWSDATA_API_KEY');
     const supabaseUrl = Deno.env.get('SUPABASE_URL');
     const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
-    const openrouterApiKey = Deno.env.get('GROQ_API_KEY');
+    const groqApiKey = Deno.env.get('GROQ_API_KEY');
+    const lovableApiKey = Deno.env.get('LOVABLE_API_KEY');
 
     if (!apiKey || !supabaseUrl || !supabaseServiceKey) {
       console.error('Missing required environment variables');
       return new Response(
         JSON.stringify({ success: false, error: 'Configuration error' }),
+        { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+
+    // Never run ingestion without an AI rewriting key — prevents raw copied descriptions
+    // from ever entering the database as fallback content.
+    if (!groqApiKey && !lovableApiKey) {
+      console.error('No AI API key configured (GROQ_API_KEY or LOVABLE_API_KEY required)');
+      return new Response(
+        JSON.stringify({ success: false, error: 'AI generation key is required; refusing raw feed fallback' }),
         { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
@@ -373,15 +405,19 @@ Deno.serve(async (req) => {
         }
 
         if (!data.results || data.results.length === 0) {
-          console.log(`No articles for ${category}`);
           continue;
         }
 
         for (const article of data.results) {
           if (!article.title || !article.description) continue;
 
+          if (isBlockedSource(article.source_name || '', article.link || '', article.title, article.description || '')) {
+            console.log(`Skipped blocked/non-news source (${article.source_name}): ${article.title.substring(0, 50)}`);
+            totalSkipped++;
+            continue;
+          }
+
           if (isHyperLocalNews(article.title, article.description || '')) {
-            console.log(`Skipped hyper-local: ${article.title.substring(0, 50)}`);
             totalSkipped++;
             continue;
           }
@@ -395,115 +431,116 @@ Deno.serve(async (req) => {
           existingTitles.push(article.title);
 
           let generatedContent = '';
-          let seoTitle = article.title; // full title — AI will override if available
-          let metaDescription = (article.description || '').substring(0, 155);
+          let seoTitle = article.title;
+          let metaDescription = '';
           let slug = cleanSlug(article.title.substring(0, 80));
           let keywords: string[] = [category];
           let faq: { question: string; answer: string }[] = [];
           let aiCategory: string | null = null;
 
-          if (openrouterApiKey) {
-            try {
-              // Generate article content
-              generatedContent = await callOpenRouter(
-                openrouterApiKey,
-                [
-                  { role: 'system', content: SYSTEM_PROMPT },
-                  { role: 'user', content: buildArticlePrompt(article.title, article.description || '', CATEGORY_DISPLAY[category] || category) },
-                ],
-                2000,
-                0.75
-              );
-
-              // Skip if AI-generated content is too short (under 300 words)
-              if (generatedContent && wordCount(generatedContent) < 300) {
-                console.log(`Skipped low-quality (${wordCount(generatedContent)} words): ${article.title.substring(0, 50)}`);
-                totalSkipped++;
-                continue;
-              }
-
-              // Generate SEO metadata
-              const seoPrompt = `${buildSeoPrompt(article.title, article.description || '', CATEGORY_DISPLAY[category] || category)}\n\nRespond ONLY with a JSON object like: {"seo_title":"...","meta_description":"...","slug":"...","keywords":["...",..."]}`;
-              const seoText = await callOpenRouter(
-                openrouterApiKey,
-                [{ role: 'user', content: seoPrompt }],
-                500,
-                0.3
-              );
-
-              try {
-                const jsonMatch = seoText.match(/\{[\s\S]*\}/);
-                if (jsonMatch) {
-                  const seoArgs = JSON.parse(jsonMatch[0]);
-                  seoTitle = seoArgs.seo_title || seoTitle;
-                  metaDescription = (seoArgs.meta_description || metaDescription).substring(0, 155);
-                  slug = cleanSlug(seoArgs.slug || slug);
-                  keywords = seoArgs.keywords || keywords;
-                  if (seoArgs.category && VALID_CATEGORIES.has(String(seoArgs.category).toLowerCase())) {
-                    aiCategory = String(seoArgs.category).toLowerCase();
-                  }
-                }
-              } catch { /* use defaults */ }
-
-              // Small delay to avoid rate limiting
-              await new Promise(r => setTimeout(r, 500));
-
-              // Generate FAQ
-              try {
-                const faqText = await callOpenRouter(
-                  openrouterApiKey,
-                  [{ role: 'user', content: buildFaqPrompt(article.title, generatedContent, CATEGORY_DISPLAY[category] || category) }],
-                  900,
-                  0.5
-                );
-                const faqMatch = faqText.match(/\{[\s\S]*\}/);
-                if (faqMatch) {
-                  const parsed = JSON.parse(faqMatch[0]);
-                  if (Array.isArray(parsed.faq)) {
-                    faq = parsed.faq
-                      .filter((f: any) => f && typeof f.question === 'string' && typeof f.answer === 'string')
-                      .slice(0, 4);
-                  }
-                }
-              } catch (faqErr) {
-                console.warn('FAQ generation error:', faqErr);
-              }
-              await new Promise(r => setTimeout(r, 500));
-            } catch (aiErr) {
-              console.warn('OpenRouter generation error:', aiErr);
-            }
-          }
-
-          // Final content quality check
-          const finalContent = generatedContent || article.description || '';
-          const finalWc = wordCount(finalContent);
-          
-          // Skip articles under 300 words entirely
-          if (finalWc < 300) {
-            console.log(`Skipped final quality check (${finalWc} words): ${article.title.substring(0, 50)}`);
+          try {
+            generatedContent = await callAiCompletion(
+              groqApiKey,
+              lovableApiKey,
+              [
+                { role: 'system', content: SYSTEM_PROMPT },
+                { role: 'user', content: buildArticlePrompt(article.title, article.description || '', CATEGORY_DISPLAY[category] || category, article.source_name || 'wire reports') },
+              ],
+              2200,
+              0.75
+            );
+          } catch (aiErr) {
+            console.warn('AI generation failed; skipping article instead of falling back to copied description:', aiErr);
             totalSkipped++;
             continue;
           }
 
-          // Determine indexing: 350+ words = indexable, 300-349 = noindex
-          const allowIndexing = finalWc >= 350;
-          // Articles between 300-349 words: publish but noindex
-          const shouldPublish = autoPublish;
+          const finalWc = wordCount(generatedContent);
+          if (!generatedContent || finalWc < 450) {
+            console.log(`Skipped short generated article (${finalWc} words): ${article.title.substring(0, 50)}`);
+            totalSkipped++;
+            continue;
+          }
+
+          if (generatedContent.toLowerCase().includes('only available in paid plan')) {
+            totalSkipped++;
+            continue;
+          }
+
+          // Anti-replication check: reject if generated text closely mirrors source summary
+          if (isTooSimilarToSource(generatedContent, article.description || '')) {
+            console.log(`Skipped high-similarity article to prevent replicated content: ${article.title.substring(0, 50)}`);
+            totalSkipped++;
+            continue;
+          }
+
+          // Generate SEO metadata
+          try {
+            const seoPrompt = `${buildSeoPrompt(article.title, article.description || '', CATEGORY_DISPLAY[category] || category)}\n\nRespond ONLY with a JSON object like: {"seo_title":"...","meta_description":"...","slug":"...","keywords":["...",...],"category":"..."}`;
+            const seoText = await callAiCompletion(
+              groqApiKey,
+              lovableApiKey,
+              [{ role: 'user', content: seoPrompt }],
+              500,
+              0.3
+            );
+            const jsonMatch = seoText.match(/\{[\s\S]*\}/);
+            if (jsonMatch) {
+              const seoArgs = JSON.parse(jsonMatch[0]);
+              seoTitle = seoArgs.seo_title || seoTitle;
+              if (typeof seoArgs.meta_description === 'string' && seoArgs.meta_description.trim().length > 40) {
+                metaDescription = seoArgs.meta_description.trim().substring(0, 155);
+              }
+              slug = cleanSlug(seoArgs.slug || slug);
+              keywords = Array.isArray(seoArgs.keywords) && seoArgs.keywords.length > 0 ? seoArgs.keywords : keywords;
+              if (seoArgs.category && VALID_CATEGORIES.has(String(seoArgs.category).toLowerCase())) {
+                aiCategory = String(seoArgs.category).toLowerCase();
+              }
+            }
+          } catch { /* use defaults */ }
+
+          await new Promise(r => setTimeout(r, 500));
+
+          // Generate FAQ
+          try {
+            const faqText = await callAiCompletion(
+              groqApiKey,
+              lovableApiKey,
+              [{ role: 'user', content: buildFaqPrompt(article.title, generatedContent, CATEGORY_DISPLAY[category] || category) }],
+              900,
+              0.5
+            );
+            const faqMatch = faqText.match(/\{[\s\S]*\}/);
+            if (faqMatch) {
+              const parsed = JSON.parse(faqMatch[0]);
+              if (Array.isArray(parsed.faq)) {
+                faq = parsed.faq
+                  .filter((f: any) => f && typeof f.question === 'string' && typeof f.answer === 'string')
+                  .slice(0, 4);
+              }
+            }
+          } catch (faqErr) {
+            console.warn('FAQ generation error:', faqErr);
+          }
+          await new Promise(r => setTimeout(r, 500));
+
+          const originalExcerpt = buildOriginalExcerpt(generatedContent);
+          if (!metaDescription) {
+            metaDescription = originalExcerpt.substring(0, 155);
+          }
 
           slug = makeUniqueSlug(slug, existingSlugs);
           existingSlugs.add(slug);
 
-          // Smart re-categorization: AI-assigned category (from SEO prompt)
-          // takes precedence; fall back to keyword scoring; finally the API label.
           const correctedCategory = aiCategory
             ?? recategorize(article.title, article.description || '', category);
 
           const articleRecord = {
             id: article.article_id,
-            slug: slug,
+            slug,
             title: article.title,
-            excerpt: (article.description || '').substring(0, 300),
-            content: finalContent,
+            excerpt: originalExcerpt,
+            content: generatedContent,
             category: CATEGORY_DISPLAY[correctedCategory] || correctedCategory,
             category_slug: correctedCategory,
             published_at: article.pubDate ? new Date(article.pubDate).toISOString() : new Date().toISOString(),
@@ -515,16 +552,14 @@ Deno.serve(async (req) => {
             source_reference: article.title,
             seo_title: seoTitle,
             meta_description: metaDescription,
-            is_published: shouldPublish,
-            allow_indexing: allowIndexing,
-            keywords: keywords,
+            is_published: autoPublish,
+            allow_indexing: true,
+            keywords,
             faq: faq.length > 0 ? faq : null,
             views: `${Math.floor(Math.random() * 100) + 10}K`,
           };
 
-          // Throttled insert: wait 3 minutes between inserts for natural pacing
           if (totalInserted > 0) {
-            console.log(`Throttling: waiting 3 minutes before next insert...`);
             await new Promise(r => setTimeout(r, 180000));
           }
 
@@ -538,7 +573,7 @@ Deno.serve(async (req) => {
             errors.push(`DB error: ${insertError.message}`);
           } else {
             totalInserted++;
-            console.log(`Inserted (${finalWc}w, indexable=${allowIndexing}): ${article.title.substring(0, 60)}...`);
+            console.log(`Inserted (${finalWc}w original): ${article.title.substring(0, 60)}...`);
           }
         }
 
@@ -549,17 +584,10 @@ Deno.serve(async (req) => {
       }
     }
 
-    const { error: cleanupError } = await supabase.rpc('cleanup_old_articles');
-    if (cleanupError) {
-      console.error('Cleanup error:', cleanupError);
-    } else {
-      console.log('Cleaned up old articles');
-    }
-
     return new Response(
       JSON.stringify({
         success: true,
-        message: `Inserted ${totalInserted} articles, skipped ${totalSkipped} duplicates`,
+        message: `Inserted ${totalInserted} original articles, skipped ${totalSkipped}`,
         errors: errors.length > 0 ? errors : undefined
       }),
       { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }

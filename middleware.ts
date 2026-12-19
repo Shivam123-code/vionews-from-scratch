@@ -3,9 +3,10 @@ import { next } from "@vercel/edge";
 export const config = {
   // Intercept routes to:
   // 1. Serve /llms.txt with Accept: text/markdown negotiation & Vary: Accept
-  // 2. Pre-render trust anchor pages (/about, /contact, /privacy-policy)
-  // 3. Return real HTTP 404 for unknown extensionless SPA paths
-  // 4. Inject SEO metadata, body HTML, or 410 Gone for the five news categories
+  // 2. Pre-render homepage (/), category pages, and trust pages with real HTML inside #root
+  // 3. Strip AdSense scripts on utility/admin/search/noindex pages
+  // 4. Return real HTTP 404 for unknown extensionless SPA paths
+  // 5. Inject SEO metadata, body HTML, or 410 Gone for the five news categories
   // Static files (/ads.txt, /robots.txt, /sitemap.xml, /favicon.png, /assets/*)
   // and /api/* pass straight through via next() inside the handler.
   matcher: ["/:path*"],
@@ -36,7 +37,7 @@ const CATEGORY_DISPLAY: Record<string, string> = {
 };
 
 // ---------------------------------------------------------------------------
-// Shell cache — stores the RAW empty index.html only.
+// Shell cache — stores the RAW empty/static index.html only.
 // Never cache a version that already has article content injected, or you
 // will serve one article's metadata under a different article's URL.
 // ---------------------------------------------------------------------------
@@ -52,8 +53,14 @@ async function getIndexHtml(request: Request): Promise<string> {
   return cachedShell;
 }
 
+function timeoutSignal(ms: number): { signal?: AbortSignal } {
+  return typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+    ? { signal: AbortSignal.timeout(ms) }
+    : {};
+}
+
 // ---------------------------------------------------------------------------
-// HTML escaping
+// HTML escaping & head/root helpers
 // ---------------------------------------------------------------------------
 function escapeHtml(str: string): string {
   return str
@@ -62,6 +69,38 @@ function escapeHtml(str: string): string {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+function stripAdsenseScript(html: string): string {
+  return html
+    .replace(/<!--\s*Google AdSense\s*-->\s*/gi, "")
+    .replace(/<script[^>]+googlesyndication\.com\/pagead\/js\/adsbygoogle\.js[^>]*>\s*<\/script>/gi, "");
+}
+
+function replaceRootHtml(html: string, innerHtml: string): string {
+  const rootWithShellPattern = /<div id="root">[\s\S]*?<\/div>(?=\s*<script\b)/i;
+  if (rootWithShellPattern.test(html)) {
+    return html.replace(rootWithShellPattern, `<div id="root">${innerHtml}</div>`);
+  }
+  return html.replace('<div id="root"></div>', `<div id="root">${innerHtml}</div>`);
+}
+
+function injectHeadAndRoot(
+  html: string,
+  headTags: string,
+  bodyHtml?: string,
+  options?: { stripAds?: boolean; extraHeadScripts?: string }
+): string {
+  let updated = html.replace(/<title>[^<]*<\/title>/i, "");
+  if (options?.stripAds) {
+    updated = stripAdsenseScript(updated);
+  }
+  const extra = options?.extraHeadScripts ? `\n  ${options.extraHeadScripts}` : "";
+  updated = updated.replace("</head>", `  ${headTags}${extra}\n</head>`);
+  if (bodyHtml !== undefined) {
+    updated = replaceRootHtml(updated, bodyHtml);
+  }
+  return updated;
 }
 
 // ---------------------------------------------------------------------------
@@ -80,6 +119,48 @@ interface ArticleRow {
   category_slug: string;
   keywords: string[] | null;
   allow_indexing: boolean;
+  source_name?: string | null;
+  source_url?: string | null;
+}
+
+async function fetchLatestArticles(category?: string, limit = 10): Promise<ArticleRow[]> {
+  const categoryFilter = category ? `&category_slug=eq.${encodeURIComponent(category)}` : "";
+  const apiUrl =
+    `${SUPABASE_URL}/rest/v1/articles` +
+    `?select=slug,title,excerpt,published_at,category_slug,source_name` +
+    `&is_published=eq.true` +
+    `&allow_indexing=eq.true` +
+    categoryFilter +
+    `&order=published_at.desc` +
+    `&limit=${limit}`;
+
+  const res = await fetch(apiUrl, {
+    headers: {
+      apikey: SUPABASE_ANON_KEY,
+      Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+      Accept: "application/json",
+    },
+    ...timeoutSignal(1800),
+  });
+  if (!res.ok) return [];
+  const data = await res.json();
+  return Array.isArray(data) ? (data as ArticleRow[]) : [];
+}
+
+function buildListingBodyHtml(heading: string, intro: string, articles: ArticleRow[]): string {
+  const items = articles
+    .map((a) => {
+      const catName = CATEGORY_DISPLAY[a.category_slug] || a.category_slug;
+      const href = `/${escapeHtml(a.category_slug)}/${escapeHtml(a.slug)}`;
+      const dateText = a.published_at
+        ? new Date(a.published_at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })
+        : "";
+      const summary = a.excerpt ? `<p>${escapeHtml(a.excerpt)}</p>` : "";
+      return `<article><span>${escapeHtml(catName)}</span>${dateText ? ` · <time>${escapeHtml(dateText)}</time>` : ""}<h2><a href="${href}">${escapeHtml(a.title)}</a></h2>${summary}</article>`;
+    })
+    .join("\n");
+
+  return `<div class="vn-static-shell"><header><a href="/"><strong>VioNews</strong></a><nav><a href="/world">World</a> <a href="/technology">Technology</a> <a href="/business">Business</a> <a href="/politics">Politics</a> <a href="/sports">Sports</a></nav></header><main><h1>${escapeHtml(heading)}</h1><p>${escapeHtml(intro)}</p><section>${items}</section><p><a href="/about">About</a> · <a href="/team">Editorial Team</a> · <a href="/contact">Contact</a> · <a href="/privacy-policy">Privacy Policy</a></p></main></div>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -205,6 +286,8 @@ function buildArticleInitialScript(article: ArticleRow): string {
     author: "VioNews Staff",
     authorRole: "Correspondent",
     slug: article.slug,
+    source: article.source_name || undefined,
+    link: article.source_url || undefined,
     allowIndexing: article.allow_indexing !== false,
   };
   return `<script>window.__INITIAL_ARTICLE__=${safeJsonLd(initialObj)};</script>`;
@@ -222,39 +305,26 @@ function buildArticleBodyHtml(article: ArticleRow): string {
   const pubDate = article.published_at
     ? new Date(article.published_at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })
     : "";
+  const sourceNote =
+    article.source_name && !article.source_name.toLowerCase().includes("vionews")
+      ? `<p class="mt-6 text-sm text-muted-foreground">Editorial synthesis by VioNews Staff. Background reporting context includes coverage from ${escapeHtml(article.source_name)}.</p>`
+      : "";
 
-  return `<div class="min-h-screen bg-background"><main class="container py-8"><article class="max-w-4xl mx-auto"><span class="news-category-badge mb-4 inline-block">${escapeHtml(catName)}</span><h1 class="news-headline text-2xl sm:text-3xl md:text-4xl lg:text-5xl mb-4 md:mb-6">${displayTitle}</h1><div class="flex items-center gap-4 text-sm text-muted-foreground pb-6 mb-6 border-b border-border"><span>By VioNews Staff</span>${pubDate ? `<span>• ${pubDate}</span>` : ""}</div>${article.image_url ? `<figure class="rounded-lg overflow-hidden mb-6"><img src="${escapeHtml(article.image_url)}" alt="${displayTitle}" class="w-full h-auto object-cover aspect-video" /></figure>` : ""}<div class="prose prose-lg max-w-none">${paragraphs}</div></article></main></div>`;
-}
-
-// ---------------------------------------------------------------------------
-// Strip shell's placeholder <title> then inject tags before </head>
-// and pre-rendered article body inside <div id="root">
-// ---------------------------------------------------------------------------
-function injectIntoHead(html: string, tags: string): string {
-  const withoutTitle = html.replace(/<title>[^<]*<\/title>/i, "");
-  return withoutTitle.replace("</head>", `  ${tags}\n</head>`);
+  return `<div class="min-h-screen bg-background"><main class="container py-8"><article class="max-w-4xl mx-auto"><span class="news-category-badge mb-4 inline-block">${escapeHtml(catName)}</span><h1 class="news-headline text-2xl sm:text-3xl md:text-4xl lg:text-5xl mb-4 md:mb-6">${displayTitle}</h1><div class="flex items-center gap-4 text-sm text-muted-foreground pb-6 mb-6 border-b border-border"><span>By VioNews Staff</span>${pubDate ? `<span>• ${pubDate}</span>` : ""}</div>${article.image_url ? `<figure class="rounded-lg overflow-hidden mb-6"><img src="${escapeHtml(article.image_url)}" alt="${displayTitle}" class="w-full h-auto object-cover aspect-video" /></figure>` : ""}<div class="prose prose-lg max-w-none">${paragraphs}${sourceNote}</div></article></main></div>`;
 }
 
 function injectArticleHtml(html: string, headTags: string, article: ArticleRow): string {
   const scriptTag = buildArticleInitialScript(article);
   const bodyHtml = buildArticleBodyHtml(article);
-  const withoutTitle = html.replace(/<title>[^<]*<\/title>/i, "");
-  let updated = withoutTitle.replace("</head>", `  ${headTags}\n  ${scriptTag}\n</head>`);
-  // Match either an empty <div id="root"></div> or the static homepage shell
-  // that precedes the Vite entry <script> tag.
-  const rootWithShellPattern = /<div id="root">[\s\S]*?<\/div>(?=\s*<script\b)/i;
-  if (rootWithShellPattern.test(updated)) {
-    updated = updated.replace(rootWithShellPattern, `<div id="root">${bodyHtml}</div>`);
-  } else {
-    updated = updated.replace('<div id="root"></div>', `<div id="root">${bodyHtml}</div>`);
-  }
-  return updated;
+  return injectHeadAndRoot(html, headTags, bodyHtml, {
+    stripAds: article.allow_indexing === false,
+    extraHeadScripts: scriptTag,
+  });
 }
 
 // ---------------------------------------------------------------------------
 // 404 Not Found — returned for paths that are not valid SPA routes.
-// Agents probing for resources receive an explicit 404 (never a 200 shell)
-// with a short markdown body pointing at the sitemap and llms.txt.
+// Never includes AdSense script.
 // ---------------------------------------------------------------------------
 const NOT_FOUND_HTML = `<!doctype html>
 <html lang="en">
@@ -281,7 +351,6 @@ const NOT_FOUND_HTML = `<!doctype html>
 </body>
 </html>`;
 
-// Markdown equivalent of NOT_FOUND_HTML — served when Accept: text/markdown
 const NOT_FOUND_MD = `# 404 — Page Not Found
 
 The path you requested does not exist on VioNews.
@@ -299,114 +368,39 @@ The path you requested does not exist on VioNews.
 `;
 
 // ---------------------------------------------------------------------------
-// Static trust-page HTML — pre-rendered for /about, /contact, /privacy-policy.
-// AI crawlers see real content without JavaScript.
+// Trust anchor page definitions — injected into the full React shell so
+// human visitors see styled pages AND crawlers without JS see 500+ chars.
 // ---------------------------------------------------------------------------
-const ABOUT_HTML = `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>About VioNews | Independent Digital News</title>
-  <meta name="description" content="VioNews is an independent digital news platform covering world news, technology, business, politics and sports — updated every 30 minutes." />
-  <link rel="canonical" href="https://vionews.in/about" />
-  <meta name="robots" content="index, follow" />
-</head>
-<body>
-  <header><a href="/"><strong>VioNews</strong></a></header>
-  <main>
-    <h1>About VioNews</h1>
-    <p>VioNews (vionews.in) is an independent English-language digital news platform founded in 2026. VioNews covers world news, technology, artificial intelligence, business, finance, politics, and sports, with a primary focus on US and international audiences.</p>
-    <p>VioNews publishes original reporting updated every 30 minutes, 24 hours a day. The platform is a digital-only news website, not affiliated with any television network, political party, or corporate entity.</p>
-    <p>Our mission is to deliver fast, accurate, and unbiased news coverage that keeps readers informed about the stories that matter most. Founded with a commitment to editorial independence, VioNews provides comprehensive coverage across five key verticals: World &amp; International Affairs, Technology &amp; AI, Business &amp; Finance, Politics, and Sports.</p>
-    <p>Our team of dedicated journalists and editors work around the clock to bring you breaking news, in-depth analysis, and expert commentary on the events shaping our world.</p>
-    <h2>Our Values</h2>
-    <ul>
-      <li><strong>Accuracy First:</strong> Every story is fact-checked and verified before publication.</li>
-      <li><strong>Independence:</strong> We maintain editorial independence from commercial and political interests.</li>
-      <li><strong>Speed:</strong> Breaking news delivered as it happens, without sacrificing accuracy.</li>
-      <li><strong>Accessibility:</strong> News should be available to everyone, everywhere.</li>
-    </ul>
-    <p>For inquiries, partnerships, or feedback, please visit our <a href="/contact">Contact page</a>.</p>
-    <p>Machine-readable resources: <a href="/sitemap.xml">Sitemap</a> · <a href="/llms.txt">LLMs.txt</a> · <a href="/robots.txt">Robots.txt</a></p>
-  </main>
-  <footer><p>&copy; 2026 VioNews. All rights reserved. <a href="/privacy-policy">Privacy Policy</a> · <a href="/terms-of-service">Terms of Service</a></p></footer>
-</body>
-</html>`;
+interface TrustPageConfig {
+  title: string;
+  description: string;
+  canonical: string;
+  bodyHtml: string;
+}
 
-const CONTACT_HTML = `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Contact VioNews | Get in Touch</title>
-  <meta name="description" content="Contact VioNews for editorial inquiries, partnership opportunities, advertising, or general feedback about our news coverage." />
-  <link rel="canonical" href="https://vionews.in/contact" />
-  <meta name="robots" content="index, follow" />
-</head>
-<body>
-  <header><a href="/"><strong>VioNews</strong></a></header>
-  <main>
-    <h1>Contact VioNews</h1>
-    <p>VioNews welcomes inquiries from readers, journalists, businesses, and partners. Please use the appropriate contact method below based on the nature of your inquiry.</p>
-    <h2>Editorial Inquiries</h2>
-    <p>For corrections, editorial feedback, or story tips, email us at <a href="mailto:contact@vionews.in">contact@vionews.in</a>. We review all editorial correspondence and aim to respond within 2 business days.</p>
-    <h2>Partnership &amp; Advertising</h2>
-    <p>For advertising opportunities, content partnerships, or commercial inquiries, contact our business team at <a href="mailto:contact@vionews.in">contact@vionews.in</a>.</p>
-    <h2>Technical Support</h2>
-    <p>If you encounter a technical issue with the VioNews website, please email <a href="mailto:contact@vionews.in">contact@vionews.in</a> with a description of the problem and the URL you were visiting.</p>
-    <h2>Social Media</h2>
-    <p>Follow VioNews on <a href="https://x.com/vionewsbusiness" rel="noopener">X (Twitter) @vionewsbusiness</a> for breaking news alerts and editorial updates.</p>
-    <p>VioNews is headquartered in the United States and serves a global English-speaking audience.</p>
-  </main>
-  <footer><p>&copy; 2026 VioNews. All rights reserved. <a href="/privacy-policy">Privacy Policy</a> · <a href="/terms-of-service">Terms of Service</a></p></footer>
-</body>
-</html>`;
-
-const PRIVACY_HTML = `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Privacy Policy | VioNews</title>
-  <meta name="description" content="VioNews privacy policy: how we collect, use, and protect your data when you visit vionews.in." />
-  <link rel="canonical" href="https://vionews.in/privacy-policy" />
-  <meta name="robots" content="index, follow" />
-</head>
-<body>
-  <header><a href="/"><strong>VioNews</strong></a></header>
-  <main>
-    <h1>Privacy Policy</h1>
-    <p><em>Last updated: January 2026</em></p>
-    <p>VioNews ("we", "us", or "our") operates the website https://vionews.in. This Privacy Policy explains how we collect, use, disclose, and protect your information when you visit our website.</p>
-    <h2>Information We Collect</h2>
-    <p>We collect information you provide directly (such as when you contact us), as well as information collected automatically when you visit our site, including IP address, browser type, pages visited, and time spent on pages. This data is collected via Google Analytics and Google Tag Manager.</p>
-    <h2>How We Use Your Information</h2>
-    <p>We use collected data to operate and improve our website, analyze traffic patterns, display relevant advertising through Google AdSense, and respond to inquiries. We do not sell your personal information to third parties.</p>
-    <h2>Cookies</h2>
-    <p>VioNews uses cookies for analytics (Google Analytics) and advertising (Google AdSense). You can control cookie settings through your browser. Disabling cookies may affect website functionality.</p>
-    <h2>Third-Party Services</h2>
-    <p>Our website uses Google Analytics, Google Tag Manager, Google AdSense, and Vercel for hosting. These services have their own privacy policies. We encourage you to review them.</p>
-    <h2>Data Retention</h2>
-    <p>Analytics data is retained for 26 months per Google Analytics default settings. We do not store personal data beyond what is required for operating our contact systems.</p>
-    <h2>Your Rights</h2>
-    <p>You have the right to access, correct, or delete personal data we hold about you. To exercise these rights, contact us at <a href="mailto:contact@vionews.in">contact@vionews.in</a>.</p>
-    <h2>Contact</h2>
-    <p>For privacy-related questions, email <a href="mailto:contact@vionews.in">contact@vionews.in</a>.</p>
-  </main>
-  <footer><p>&copy; 2026 VioNews. All rights reserved. <a href="/about">About</a> · <a href="/contact">Contact</a> · <a href="/terms-of-service">Terms of Service</a></p></footer>
-</body>
-</html>`;
-
-const TRUST_PAGE_HTML: Record<string, string> = {
-  "/about": ABOUT_HTML,
-  "/contact": CONTACT_HTML,
-  "/privacy-policy": PRIVACY_HTML,
+const TRUST_PAGES: Record<string, TrustPageConfig> = {
+  "/about": {
+    title: "About VioNews | Independent Digital News",
+    description: "VioNews is an independent digital news platform covering world news, technology, business, politics and sports for global English-speaking readers.",
+    canonical: "https://vionews.in/about",
+    bodyHtml: `<main class="container py-12 max-w-3xl"><h1>About VioNews</h1><p>VioNews (vionews.in) is an independent English-language digital news platform founded in 2026. VioNews covers world news, technology, artificial intelligence, business, finance, politics, and sports, with a primary focus on US and international audiences.</p><p>Our mission is to deliver fast, accurate, and unbiased news coverage with original analysis across five key verticals: World &amp; International Affairs, Technology &amp; AI, Business &amp; Finance, Politics, and Sports. VioNews is an independent digital news website, not affiliated with any television network, political party, or corporate entity.</p><h2>Our Editorial Values</h2><ul><li><strong>Accuracy First:</strong> Every story is reviewed and clearly attributed before publication.</li><li><strong>Independence:</strong> We maintain editorial independence from commercial and political interests.</li><li><strong>Transparency:</strong> Corrections and editorial inquiries are handled openly via <a href="/contact">Contact Us</a>.</li></ul><p>Read about our <a href="/team">Editorial Team</a>, <a href="/privacy-policy">Privacy Policy</a>, and <a href="/terms-of-service">Terms of Service</a>.</p></main>`,
+  },
+  "/contact": {
+    title: "Contact VioNews | Get in Touch",
+    description: "Contact VioNews for editorial inquiries, corrections, partnership opportunities, or general feedback.",
+    canonical: "https://vionews.in/contact",
+    bodyHtml: `<main class="container py-12 max-w-3xl"><h1>Contact VioNews</h1><p>VioNews welcomes inquiries from readers, journalists, businesses, and partners. Please reach out using the contact details below.</p><h2>Editorial Inquiries &amp; Corrections</h2><p>For corrections, editorial feedback, or story tips, email <a href="mailto:contact@vionews.in">contact@vionews.in</a>. We review editorial correspondence and aim to respond within 2 business days.</p><h2>Partnerships &amp; Technical Support</h2><p>For content partnerships, advertising questions, or technical support on vionews.in, write to <a href="mailto:contact@vionews.in">contact@vionews.in</a> or follow updates on <a href="https://x.com/vionewsbusiness" rel="noopener">X (@vionewsbusiness)</a>.</p></main>`,
+  },
+  "/privacy-policy": {
+    title: "Privacy Policy | VioNews",
+    description: "VioNews privacy policy: how we collect, use, and protect your data when you visit vionews.in.",
+    canonical: "https://vionews.in/privacy-policy",
+    bodyHtml: `<main class="container py-12 max-w-3xl"><h1>Privacy Policy</h1><p>VioNews ("we", "us", or "our") operates https://vionews.in. This Privacy Policy explains how we collect, use, and protect information when you visit our website.</p><h2>Information We Collect &amp; How We Use It</h2><p>We collect information you send directly via email as well as standard usage telemetry (IP address, browser type, pages visited) through Google Analytics and Google Tag Manager to operate and improve our newsroom.</p><h2>Cookies &amp; Advertising</h2><p>VioNews uses cookies for analytics and Google AdSense advertising. Third-party vendors, including Google, use cookies to serve ads based on prior visits. You can manage cookie preferences in your browser settings.</p><h2>Your Rights &amp; Contact</h2><p>You may request access, correction, or deletion of personal information by contacting <a href="mailto:contact@vionews.in">contact@vionews.in</a>. See also our <a href="/about">About</a> and <a href="/terms-of-service">Terms of Service</a> pages.</p></main>`,
+  },
 };
 
 // ---------------------------------------------------------------------------
-// 410 Gone page — permanent removal signal to Google.
-// Google drops 410s faster than 404s. Cache aggressively at the CDN edge.
+// 410 Gone page — permanent removal signal to Google. Never includes AdSense.
 // ---------------------------------------------------------------------------
 const GONE_HTML = `<!doctype html>
 <html lang="en">
@@ -436,8 +430,6 @@ function isStaticOrApiPath(pathname: string, parts: string[]): boolean {
   ) {
     return true;
   }
-  // Files with extensions (/ads.txt, /robots.txt, /sitemap.xml, /favicon.png, etc.)
-  // must pass through to Vercel static hosting or vercel.json rewrites.
   return parts.some((segment) => segment.includes("."));
 }
 
@@ -484,24 +476,79 @@ export default async function middleware(request: Request) {
     return next();
   }
 
-  // ── Trust anchor pages — pre-rendered static HTML for AI crawlers ─────────
-  const trustHtml = TRUST_PAGE_HTML[normalizedPath];
-  if (trustHtml) {
-    return new Response(trustHtml, {
-      status: 200,
-      headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=300, s-maxage=3600" },
-    });
+  // ── Utility/admin routes — strip AdSense and mark noindex ───────────────
+  if (normalizedPath === "/search" || normalizedPath === "/admin" || normalizedPath.startsWith("/admin/")) {
+    try {
+      const html = await getIndexHtml(request);
+      const tags = [
+        `<title>${normalizedPath === "/search" ? "Search News" : "Admin"} | VioNews</title>`,
+        `<meta name="robots" content="noindex, nofollow" />`,
+      ].join("\n  ");
+      return new Response(injectHeadAndRoot(html, tags, undefined, { stripAds: true }), {
+        status: 200,
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-store",
+          "X-Robots-Tag": "noindex, nofollow",
+        },
+      });
+    } catch {
+      return next();
+    }
+  }
+
+  // ── Trust anchor pages — inject into React shell so humans get CSS & bots get text ──
+  const trustPage = TRUST_PAGES[normalizedPath];
+  if (trustPage) {
+    try {
+      const html = await getIndexHtml(request);
+      const tags = [
+        `<title>${escapeHtml(trustPage.title)}</title>`,
+        `<meta name="description" content="${escapeHtml(trustPage.description)}" />`,
+        `<link rel="canonical" href="${escapeHtml(trustPage.canonical)}" />`,
+        `<meta name="robots" content="index, follow" />`,
+      ].join("\n  ");
+      return new Response(injectHeadAndRoot(html, tags, trustPage.bodyHtml), {
+        status: 200,
+        headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=300, s-maxage=3600" },
+      });
+    } catch {
+      return next();
+    }
   }
 
   // ── Real HTTP 404 for unknown paths ───────────────────────────────────────
-  // vercel.json serves index.html (HTTP 200) for every extensionless path —
-  // agents probing for resources conclude every path exists. Intercept here first.
   if (parts.length > 0 && !KNOWN_PATHS.has(parts[0])) {
     return notFoundResponse(wantsMarkdown);
   }
 
-  // ── Category / article handling ───────────────────────────────────────────
-  if (parts.length === 0) return next();
+  // ── Homepage (/) — pre-render latest headlines into #root ─────────────────
+  if (parts.length === 0) {
+    try {
+      const [html, articles] = await Promise.all([
+        getIndexHtml(request),
+        fetchLatestArticles(undefined, 12),
+      ]);
+      if (articles.length > 0) {
+        const listingHtml = buildListingBodyHtml(
+          "Breaking News & Global Coverage",
+          "VioNews is an independent digital news platform delivering original analysis and timely coverage across world events, technology, business, politics, and sports.",
+          articles
+        );
+        const updated = replaceRootHtml(html, listingHtml);
+        return new Response(updated, {
+          status: 200,
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "public, max-age=60, s-maxage=300",
+          },
+        });
+      }
+    } catch {
+      // Fall back to static homepage shell
+    }
+    return next();
+  }
 
   const [category, ...rest] = parts;
   if (!CATEGORIES.has(category)) return next();
@@ -513,7 +560,10 @@ export default async function middleware(request: Request) {
   try {
     // ── Category page (/world, /sports, etc.) ──────────────────────────────
     if (rest.length === 0) {
-      const html = await getIndexHtml(request);
+      const [html, articles] = await Promise.all([
+        getIndexHtml(request),
+        fetchLatestArticles(category, 12),
+      ]);
       const catName = CATEGORY_DISPLAY[category] || category;
       const canonical = `${SITE_URL}/${category}`;
       const tags = [
@@ -521,7 +571,14 @@ export default async function middleware(request: Request) {
         `<link rel="canonical" href="${escapeHtml(canonical)}" />`,
         `<meta name="robots" content="index, follow" />`,
       ].join("\n  ");
-      return new Response(injectIntoHead(html, tags), {
+      const bodyHtml = articles.length > 0
+        ? buildListingBodyHtml(
+            `${catName} News`,
+            `Latest ${catName.toLowerCase()} news, analysis, and global coverage on VioNews.`,
+            articles
+          )
+        : undefined;
+      return new Response(injectHeadAndRoot(html, tags, bodyHtml), {
         status: 200,
         headers: {
           "Content-Type": "text/html; charset=utf-8",
@@ -534,10 +591,9 @@ export default async function middleware(request: Request) {
     if (rest.length === 1) {
       const slug = rest[0];
 
-      // Fetch full article metadata + content — used for head & body pre-rendering
       const apiUrl =
         `${SUPABASE_URL}/rest/v1/articles` +
-        `?select=id,slug,title,seo_title,meta_description,excerpt,content,image_url,published_at,category_slug,keywords,allow_indexing` +
+        `?select=id,slug,title,seo_title,meta_description,excerpt,content,image_url,published_at,category_slug,keywords,allow_indexing,source_name,source_url` +
         `&slug=eq.${encodeURIComponent(slug)}` +
         `&category_slug=eq.${encodeURIComponent(category)}` +
         `&is_published=eq.true` +
@@ -549,34 +605,27 @@ export default async function middleware(request: Request) {
           Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
           Accept: "application/json",
         },
-        ...(typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
-          ? { signal: AbortSignal.timeout(2000) }
-          : {}),
+        ...timeoutSignal(2000),
       });
 
       if (res.ok) {
         const data = (await res.json()) as ArticleRow[];
 
         if (Array.isArray(data) && data.length > 0) {
-          // Article exists — inject full <head> metadata, initial state, and pre-rendered body HTML.
-          // React hydrates smoothly on top; Googlebot sees full article text immediately in raw HTML.
           const html = await getIndexHtml(request);
           const tags = buildArticleHeadTags(data[0]);
+          const isNoindex = data[0].allow_indexing === false;
           return new Response(injectArticleHtml(html, tags, data[0]), {
             status: 200,
             headers: {
               "Content-Type": "text/html; charset=utf-8",
               "Cache-Control": "public, max-age=60, s-maxage=300",
+              ...(isNoindex ? { "X-Robots-Tag": "noindex, follow" } : {}),
             },
           });
         }
 
-        // Article not in DB → 410 Gone.
-        // INVARIANT: this branch is only reachable when res.ok === true AND
-        // data is a confirmed empty array. Timeouts throw (caught → next()),
-        // non-2xx responses skip this block (res.ok is false → next()).
-        // Never move this outside the `if (res.ok)` guard.
-        // Long CDN cache is correct — permanently removed content stays gone.
+        // Article not in DB (or unpublished) → 410 Gone.
         return new Response(GONE_HTML, {
           status: 410,
           headers: {
@@ -588,10 +637,8 @@ export default async function middleware(request: Request) {
       }
     }
 
-    // Supabase fetch failed — fall through to SPA
     return next();
   } catch {
-    // On any error fall through to SPA — never break the live site
     return next();
   }
 }

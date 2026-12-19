@@ -70,6 +70,7 @@ Deno.serve(async (req) => {
         .from('articles')
         .select('slug, category_slug, category, seo_title, title, published_at, keywords')
         .eq('is_published', true)
+        .eq('allow_indexing', true)
         .gte('published_at', cutoff)
         .order('published_at', { ascending: false });
 
@@ -119,6 +120,7 @@ Deno.serve(async (req) => {
       .from('articles')
       .select('slug, category_slug, published_at')
       .eq('is_published', true)
+      .eq('allow_indexing', true)
       .order('published_at', { ascending: false });
 
     let xml = `<?xml version="1.0" encoding="UTF-8"?>\n`;

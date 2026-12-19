@@ -44,11 +44,20 @@ serve(async (req) => {
     }
 
     const GEMINI_API_KEY = Deno.env.get('LOVABLE_API_KEY');
-    if (!GEMINI_API_KEY) {
-      console.error('LOVABLE_API_KEY not configured');
+    const GROQ_API_KEY = Deno.env.get('GROQ_API_KEY');
+    if (!GEMINI_API_KEY && !GROQ_API_KEY) {
+      console.error('Neither LOVABLE_API_KEY nor GROQ_API_KEY configured');
       return new Response(
-        JSON.stringify({ success: false, error: 'LOVABLE_API_KEY not configured' }),
+        JSON.stringify({ success: false, error: 'AI API key not configured' }),
         { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+
+    const loweredInput = `${title} ${excerpt}`.toLowerCase();
+    if (loweredInput.includes('only available in paid plan') || loweredInput.includes('available in paid plan')) {
+      return new Response(
+        JSON.stringify({ success: false, error: 'Refusing paywall placeholder input' }),
+        { status: 422, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
 
@@ -72,67 +81,66 @@ Separate paragraphs with double newlines. Do NOT include any headings, bullet po
 
     console.log('Generating article content with OpenRouter...');
 
+    const providers = [
+      ...(GEMINI_API_KEY ? [{ url: AI_URL, key: GEMINI_API_KEY, model: 'google/gemini-3-flash-preview' }] : []),
+      ...(GROQ_API_KEY ? [{ url: 'https://api.groq.com/openai/v1/chat/completions', key: GROQ_API_KEY, model: 'llama-3.3-70b-versatile' }] : []),
+    ];
+
     let lastError: Error | null = null;
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      try {
-        const response = await fetch(AI_URL, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${GEMINI_API_KEY}`,
-          },
-          body: JSON.stringify({
-            model: 'google/gemini-3-flash-preview',
-            messages: [
-              { role: 'system', content: SYSTEM_PROMPT },
-              { role: 'user', content: userPrompt },
-            ],
-            max_tokens: 2000,
-            temperature: 0.75,
-          }),
-        });
+    for (const provider of providers) {
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          const response = await fetch(provider.url, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${provider.key}`,
+            },
+            body: JSON.stringify({
+              model: provider.model,
+              messages: [
+                { role: 'system', content: SYSTEM_PROMPT },
+                { role: 'user', content: userPrompt },
+              ],
+              max_tokens: 2000,
+              temperature: 0.75,
+            }),
+          });
 
-        if (response.ok) {
-          const data = await response.json();
-          const generatedContent = data.choices?.[0]?.message?.content;
+          if (response.ok) {
+            const data = await response.json();
+            const generatedContent = data.choices?.[0]?.message?.content?.trim();
+            const wc = generatedContent ? generatedContent.split(/\s+/).filter(Boolean).length : 0;
+            const excerptPrefix = excerpt.trim().slice(0, 80).toLowerCase();
+            const startsLikeExcerpt = excerptPrefix.length >= 40 && generatedContent?.toLowerCase().startsWith(excerptPrefix);
 
-          if (generatedContent) {
-            console.log('Article generated successfully via OpenRouter');
-            return new Response(
-              JSON.stringify({ success: true, content: generatedContent }),
-              { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-            );
+            if (generatedContent && wc >= 400 && !startsLikeExcerpt && !generatedContent.toLowerCase().includes('only available in paid plan')) {
+              return new Response(
+                JSON.stringify({ success: true, content: generatedContent }),
+                { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+              );
+            }
           }
-        }
 
-        if (response.status === 429) {
-          if (attempt < 3) {
-            console.log(`Rate limited on attempt ${attempt}, retrying...`);
+          if (response.status === 429 && attempt < 2) {
             await response.text();
             await new Promise(r => setTimeout(r, 2000 * attempt));
             continue;
           }
-          return new Response(
-            JSON.stringify({ success: false, error: 'Rate limit exceeded. Please try again later.' }),
-            { status: 429, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-          );
-        }
 
-        if (response.status >= 500 && attempt < 3) {
-          console.log(`Attempt ${attempt} failed with ${response.status}, retrying...`);
-          await response.text();
-          await new Promise(r => setTimeout(r, 1000 * attempt));
-          continue;
-        }
+          if (response.status >= 500 && attempt < 2) {
+            await response.text();
+            await new Promise(r => setTimeout(r, 1000 * attempt));
+            continue;
+          }
 
-        const errorText = await response.text();
-        console.error('OpenRouter API error:', response.status, errorText.substring(0, 200));
-        lastError = new Error(`OpenRouter API returned ${response.status}`);
-      } catch (err) {
-        console.error(`Attempt ${attempt} error:`, err);
-        lastError = err instanceof Error ? err : new Error(String(err));
-        if (attempt < 3) {
-          await new Promise(r => setTimeout(r, 1000 * attempt));
+          const errorText = await response.text();
+          lastError = new Error(`AI provider (${provider.model}) returned ${response.status}: ${errorText.substring(0, 120)}`);
+        } catch (err) {
+          lastError = err instanceof Error ? err : new Error(String(err));
+          if (attempt < 2) {
+            await new Promise(r => setTimeout(r, 1000 * attempt));
+          }
         }
       }
     }

@@ -49,10 +49,11 @@ Deno.serve(async (req) => {
 
     console.log(`Fetching news from database: category=${category}, query=${query}`);
 
-    // Build query
+    // Build query — only return published articles
     let dbQuery = supabase
       .from('articles')
       .select('*', { count: 'exact' })
+      .eq('is_published', true)
       .order('published_at', { ascending: false })
       .range(offset, offset + limit - 1);
 

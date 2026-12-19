@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { Facebook, Twitter, Instagram, Youtube, Mail, Zap } from "lucide-react";
+import { Twitter, Mail, Zap } from "lucide-react";
 
 const footerLinks = {
   categories: [
@@ -23,10 +23,8 @@ const footerLinks = {
 };
 
 const socialLinks = [
-  { name: "Facebook", icon: Facebook, href: "#" },
   { name: "Twitter", icon: Twitter, href: "https://x.com/vionewsbusiness" },
-  { name: "Instagram", icon: Instagram, href: "#" },
-  { name: "Youtube", icon: Youtube, href: "#" },
+  { name: "Email", icon: Mail, href: "mailto:contact@vionews.in" },
 ];
 
 export function Footer() {
@@ -51,8 +49,8 @@ export function Footer() {
                 <a
                   key={social.name}
                   href={social.href}
-                  target={social.href !== "#" ? "_blank" : undefined}
-                  rel={social.href !== "#" ? "noopener noreferrer" : undefined}
+                  target={social.href.startsWith("http") ? "_blank" : undefined}
+                  rel={social.href.startsWith("http") ? "noopener noreferrer" : undefined}
                   className="w-10 h-10 rounded-full flex items-center justify-center transition-colors hover:bg-primary"
                   style={{ backgroundColor: 'hsl(var(--header-fg) / 0.1)' }}
                   aria-label={social.name}
@@ -99,30 +97,18 @@ export function Footer() {
             </ul>
           </div>
 
-          {/* Newsletter */}
+          {/* Editorial Desk */}
           <div className="col-span-1 sm:col-span-2 lg:col-span-1">
-            <h3 className="font-bold text-lg mb-4">Newsletter</h3>
-            <p className="text-sm mb-4" style={{ color: 'hsl(var(--header-fg) / 0.6)' }}>
-              Get the latest news delivered to your inbox daily.
+            <h3 className="font-bold text-lg mb-4">Editorial Desk</h3>
+            <p className="text-sm mb-3" style={{ color: 'hsl(var(--header-fg) / 0.6)' }}>
+              Independent digital newsroom covering world events, technology, business, politics, and sports.
             </p>
-            <div className="flex flex-col xs:flex-row gap-2">
-              <div className="relative flex-1">
-                <Mail className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                <input
-                  type="email"
-                  placeholder="Your email"
-                  className="w-full pl-10 pr-4 py-2.5 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary"
-                  style={{
-                    backgroundColor: 'hsl(var(--header-fg) / 0.1)',
-                    borderColor: 'hsl(var(--header-fg) / 0.2)',
-                    color: 'hsl(var(--header-fg))',
-                  }}
-                />
-              </div>
-              <button className="w-full xs:w-auto px-4 py-2.5 bg-primary text-primary-foreground rounded-lg font-medium text-sm hover:bg-primary/90 transition-colors whitespace-nowrap">
-                Subscribe
-              </button>
-            </div>
+            <p className="text-sm" style={{ color: 'hsl(var(--header-fg) / 0.75)' }}>
+              Tips &amp; corrections:{" "}
+              <a href="mailto:contact@vionews.in" className="text-primary hover:underline">
+                contact@vionews.in
+              </a>
+            </p>
           </div>
         </div>
 

@@ -368,7 +368,25 @@ export default function ArticlePage() {
 
             <aside className="editorial-note mt-8 p-4 md:p-5 rounded-lg border-l-4 border-primary bg-muted/50 text-sm md:text-base text-foreground/85 leading-relaxed">
               <strong className="text-foreground">VioNews Editorial Note: </strong>
-              This article represents VioNews's independent reporting on this topic. Our editorial team monitors global news sources to bring you accurate, timely coverage with original analysis.
+              This article provides VioNews's original editorial synthesis and analysis for US and international readers.
+              {article.source && !article.source.toLowerCase().includes("vionews") && (
+                <>
+                  {" "}Background reporting context includes coverage from{" "}
+                  {article.link && /^https?:\/\//i.test(article.link) ? (
+                    <a
+                      href={article.link}
+                      target="_blank"
+                      rel="noopener noreferrer nofollow"
+                      className="text-primary hover:underline font-medium"
+                    >
+                      {article.source}
+                    </a>
+                  ) : (
+                    <span className="font-medium text-foreground">{article.source}</span>
+                  )}
+                  .
+                </>
+              )}
             </aside>
 
             {/* FAQ Section */}

@@ -18,7 +18,7 @@ const categoryMeta: Record<string, { color: string; title: string; description: 
   technology: {
     color: "bg-news-tech",
     title: "Technology & AI News | VioNews",
-    description: "Latest technology and AI news for 2025. Covering OpenAI, Google, startups, and the future of tech on VioNews.",
+    description: "Latest technology and AI news covering artificial intelligence, software, cybersecurity, and hardware updates on VioNews.",
   },
   business: {
     color: "bg-news-business",

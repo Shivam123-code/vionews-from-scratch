@@ -21,7 +21,13 @@ export default function ContactPage() {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    toast({ title: "Message sent", description: "Thank you for reaching out. We'll get back to you soon." });
+    const subject = encodeURIComponent(`VioNews Contact: ${name}`);
+    const body = encodeURIComponent(`From: ${name} (${email})\n\n${message}`);
+    window.location.href = `mailto:contact@vionews.in?subject=${subject}&body=${body}`;
+    toast({
+      title: "Opening your email client",
+      description: "Send your message directly to contact@vionews.in — we aim to respond within 2 business days.",
+    });
     setName(""); setEmail(""); setMessage("");
   };
 

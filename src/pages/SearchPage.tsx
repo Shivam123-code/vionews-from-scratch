@@ -6,6 +6,7 @@ import { Footer } from "@/components/Footer";
 import { TrendingNews } from "@/components/TrendingNews";
 import { useSearchNews, NewsArticle } from "@/hooks/useNews";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useDocumentMeta } from "@/hooks/useDocumentMeta";
 
 function getCategoryColor(categorySlug: string): string {
   const colors: Record<string, string> = {
@@ -82,6 +83,13 @@ export default function SearchPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const query = searchParams.get("q") || "";
   const [inputValue, setInputValue] = useState(query);
+
+  useDocumentMeta({
+    title: query ? `Search: ${query} | VioNews` : "Search News | VioNews",
+    description: "Search news articles across world, technology, business, politics, and sports on VioNews.",
+    canonical: "https://vionews.in/search",
+    noindex: true,
+  });
 
   const { data: searchResults, isLoading, error } = useSearchNews(query);
 
