@@ -78,7 +78,7 @@ function stripAdsenseScript(html: string): string {
 }
 
 function replaceRootHtml(html: string, innerHtml: string): string {
-  const rootWithShellPattern = /<div id="root">[\s\S]*?<\/div>(?=\s*<script\b)/i;
+  const rootWithShellPattern = /<div id="root">[\s\S]*?<\/div>(?=\s*(?:<script\b|<\/body>))/i;
   if (rootWithShellPattern.test(html)) {
     return html.replace(rootWithShellPattern, `<div id="root">${innerHtml}</div>`);
   }

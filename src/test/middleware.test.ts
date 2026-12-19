@@ -70,6 +70,42 @@ describe("Vercel Edge middleware", () => {
     expect(html).toContain("adsbygoogle.js");
   });
 
+  it("replaces static shell inside #root for Vite production HTML where </body> follows #root", async () => {
+    const builtHtml = realIndexHtml.replace(
+      /\s*<script type="module" src="\/src\/main\.tsx"><\/script>/,
+      ""
+    );
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/index.html")) {
+        return new Response(builtHtml, { status: 200 });
+      }
+      if (url.includes("/rest/v1/articles")) {
+        return new Response(
+          JSON.stringify([
+            {
+              slug: "prod-built-story",
+              title: "Production Shell Replacement Test",
+              excerpt: "Verifies Vite-built index.html replacement.",
+              published_at: "2026-12-19T08:00:00Z",
+              category_slug: "world",
+              source_name: "VioNews",
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    });
+
+    const res = await middleware(new Request("https://vionews.in/"));
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain("<article>");
+    expect(html).toContain("Production Shell Replacement Test");
+    expect(html).not.toContain("Our editorial team monitors global news sources");
+  });
+
   it("strips AdSense and sets noindex on /search and /admin routes", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
       return new Response(realIndexHtml, { status: 200 });
