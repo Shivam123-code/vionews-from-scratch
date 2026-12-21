@@ -33,6 +33,7 @@ export type Database = {
           published_at: string | null
           seo_title: string | null
           slug: string
+          source_excerpt: string | null
           source_name: string | null
           source_reference: string | null
           source_url: string | null
@@ -59,6 +60,7 @@ export type Database = {
           published_at?: string | null
           seo_title?: string | null
           slug: string
+          source_excerpt?: string | null
           source_name?: string | null
           source_reference?: string | null
           source_url?: string | null
@@ -84,6 +86,7 @@ export type Database = {
           published_at?: string | null
           seo_title?: string | null
           slug?: string
+          source_excerpt?: string | null
           source_name?: string | null
           source_reference?: string | null
           source_url?: string | null

@@ -22,6 +22,13 @@
       "when": 1797675637213,
       "tag": "0002_cleanup_replicated_low_value_articles",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797848781106,
+      "tag": "0003_fix_article_replication_guard",
+      "breakpoints": true
     }
   ]
 }

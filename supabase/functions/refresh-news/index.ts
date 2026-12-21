@@ -550,6 +550,7 @@ Deno.serve(async (req) => {
             source_name: article.source_name,
             source_url: article.link,
             source_reference: article.title,
+            source_excerpt: article.description,
             seo_title: seoTitle,
             meta_description: metaDescription,
             is_published: autoPublish,
